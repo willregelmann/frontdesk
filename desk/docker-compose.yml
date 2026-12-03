@@ -3,7 +3,7 @@ name: frontdesk
 services:
   synapse:
     # 1.162.0, pinned by digest (the registry publishes no immutable version tag for it).
-    image: matrixdotorg/synapse@sha256:abeb932f2a9293fcbb886d5ddd0f55a34d532708ebb8dc5642934dd91ca26237
+    image: matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc
     command: ["run", "--config-path=/data/homeserver.yaml", "--config-path=/config/frontdesk.yaml"]
     restart: unless-stopped
     ports:

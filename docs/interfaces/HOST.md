@@ -16,13 +16,13 @@ What an [agent](AGENT.md) runs inside. In Hermes something is always running, an
 
 ## What the host does for the desk
 
-| Job | Hermes | Claude Code | Claude Code under Hearth |
-|---|---|---|---|
-| Holds what proves the [identity](../primitives/IDENTITY.md) | Yes | Yes | Yes |
-| Starts a turn for a waking message | Yes | While a session is open | Yes: in the open session, or by resuming the closed one |
-| Shows waiting messages when a conversation is next active | Yes | Yes | Yes |
-| Starts a fresh conversation for the default channel | Yes | No: the message waits | Yes: one named for the sender, whose session adopts the message |
-| Carries out what an [offer](../primitives/OFFER.md) does | Yes | While a session is open | Yes |
+| Job | Hermes | Claude Code | Claude Code under Hearth | Remote |
+|---|---|---|---|---|
+| Holds what proves the [identity](../primitives/IDENTITY.md) | Yes | Yes | Yes | Yes |
+| Starts a turn for a waking message | Yes | While a session is open | Yes: in the open session, or by resuming the closed one | No: the message waits, and its state says so |
+| Shows waiting messages when a conversation is next active | Yes | Yes | Yes | Yes: at the end of the next tool result |
+| Starts a fresh conversation for the default channel | Yes | No: the message waits | Yes: one named for the sender, whose session adopts the message | No: the message waits |
+| Carries out what an [offer](../primitives/OFFER.md) does | Yes | While a session is open | Yes | Yes |
 
 ## Invariants
 

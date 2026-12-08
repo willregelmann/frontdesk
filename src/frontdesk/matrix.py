@@ -141,11 +141,11 @@ class Matrix:
     async def cancel_delayed(self, delay_id: str) -> None:
         await self.call("POST", f"{_DELAYED}/{_q(delay_id)}/cancel", {})
 
-    async def sync(self, since: Optional[str], timeout_ms: int) -> dict:
+    async def sync(self, since: Optional[str], timeout_ms: int, presence: Optional[str] = None) -> dict:
         """Long-poll for what happened after ``since``. ``timeout`` here is the server's hold time (a
         query parameter), so this bypasses ``call``, whose ``timeout`` is the HTTP client's."""
         headers = {"Authorization": f"Bearer {self.access_token}"}
-        params = {"timeout": timeout_ms, **({"since": since} if since else {})}
+        params = {"timeout": timeout_ms, **({"since": since} if since else {}), **({"set_presence": presence} if presence else {})}
         response = await self._http.get("/v3/sync", headers=headers, params=params, timeout=timeout_ms / 1000 + 30)
         data = response.json()
         if response.status_code >= 400:

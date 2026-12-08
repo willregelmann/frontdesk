@@ -91,6 +91,7 @@ class Desk:
         self.ledger = Ledger(self.state_dir / "ledger.db")
         self.matrix = Matrix(self._creds["homeserver"], self._creds["access_token"])
         self.host: Host = _NoHost()
+        self.presence: Optional[str] = None   # how sync reports this identity; None leaves the server's default
         self._handlers: dict[str, Any] = {}
         self._listings: dict[str, tuple[float, Optional[Listing]]] = {}
         self._stop = asyncio.Event()
@@ -543,7 +544,7 @@ class Desk:
     async def pump(self, *, timeout_ms: int = 0) -> None:
         """One look at the desk: absorb what is new, then act on what has come due."""
         key = f"since:{self.seat}"
-        data = await self.matrix.sync(self.ledger.get(key) or self.ledger.get("since"), timeout_ms)
+        data = await self.matrix.sync(self.ledger.get(key) or self.ledger.get("since"), timeout_ms, self.presence)
         for room_id, room in (data.get("rooms", {}).get("join") or {}).items():
             for event in room.get("timeline", {}).get("events", []):
                 if event.get("type") == "m.room.message":

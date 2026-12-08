@@ -67,6 +67,14 @@ def build_app(host: RemoteHost, verify: Verifier) -> Starlette:
     return Starlette(routes=[Mount("/mcp", app=mcp_endpoint)], lifespan=lifespan)
 
 
+def set_presence(desk: Desk) -> None:
+    """The identity syncs as unavailable: attending is not the same as someone being there.
+
+    A message it sends still flips the homeserver to online for about ten seconds, so ``find`` can show it
+    as there for that long after a write."""
+    desk.presence = "unavailable"
+
+
 async def _attend(desk: Desk) -> None:
     """Pump with nobody calling, so held messages, expiry and outcomes still happen."""
     while True:
@@ -85,7 +93,7 @@ async def main() -> None:
     if not team or not audience:
         raise SystemExit("CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD are required: this host has no authless mode.")
     desk = Desk(home, seat=conversation)
-    desk.presence = "unavailable"   # find never shows this identity as there
+    set_presence(desk)
     catalog = load_catalog(home)
     host = RemoteHost(desk, conversation, catalog)
     desk.host = host

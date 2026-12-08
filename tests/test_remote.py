@@ -124,11 +124,46 @@ async def test_end_to_end_a_message_sent_while_it_could_not_be_woken_shows_on_it
     await until(lambda: _taken(wren, sent.id), wren)
 
 
-async def test_find_never_shows_the_remote_identity_as_there(people):
+async def test_find_does_not_show_the_remote_identity_as_there_until_it_writes(people):
+    from frontdesk.hosts.remote.server import set_presence
     duet, wren, host, handle = await _setup(people)
-    duet.presence = "unavailable"
+    set_presence(duet)                      # the line main() runs, not one the test writes itself
+    assert duet.presence == "unavailable"
     for _ in range(3):
         await duet.pump()
     wren._listings.clear()
     listed = (await wren.find("duet"))[0]
-    assert listed.there is not True
+    assert listed.there is not True         # a send flips the homeserver to online for ~10 s; not tested here
+
+
+def _signed(key, **claims):
+    import time
+    import jwt
+    base = {"aud": "app-aud", "iss": "https://team.example", "exp": int(time.time()) + 300}
+    base.update({k: v for k, v in claims.items() if v is not None})
+    for k in [k for k, v in claims.items() if v is None]:
+        base.pop(k, None)
+    return jwt.encode(base, key, algorithm="RS256", headers={"kid": "k1"})
+
+
+def test_the_real_verifier_refuses_what_it_should():
+    """Only the key fetch is replaced: jwt.decode, the audience, the issuer and exp all run for real."""
+    import types
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from frontdesk.hosts.remote.access import cloudflare_access
+
+    mine = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    keys = types.SimpleNamespace(get_signing_key_from_jwt=lambda t: types.SimpleNamespace(key=mine.public_key()))
+    verify = cloudflare_access("team.example", "app-aud", keys=keys)
+
+    assert verify(_signed(mine)) is True                              # control: a good token passes
+    assert verify(_signed(mine, aud=["other", "app-aud"])) is True    # Cloudflare sends aud as a list
+    assert verify(_signed(mine, aud="someone-else")) is False
+    assert verify(_signed(mine, iss="https://evil.example")) is False
+    assert verify(_signed(mine, exp=1)) is False                      # expired
+    assert verify(_signed(mine, exp=None)) is False                   # signed, never expires
+    assert verify(_signed(other)) is False                            # signed by another key
+    assert verify(jwt.encode({"aud": "app-aud"}, "x" * 40, algorithm="HS256")) is False
+    assert verify("not-a-token") is False

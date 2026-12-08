@@ -67,8 +67,8 @@ id from config) is listed as a channel at start. Nothing here starts a turn: `wa
 returns None, so everything for the client waits. Each tool call pumps once first, and what has arrived
 since is appended after the result as a second item and marked shown. It counts as taken in on the next
 call from any session, never sooner. A background loop keeps pumping with nobody calling, so held
-messages, expiry and outcomes still happen. The identity syncs as `unavailable`, so `find` never shows it
-as there.
+messages, expiry and outcomes still happen. The identity syncs as `unavailable`, so `find` does not show it
+as there, except for about ten seconds after a call that sends, when the homeserver marks it online.
 
 **Hermes** (`plugins/hermes/frontdesk/`). A gateway platform adapter stays at the desk for each
 profile. A message for a session on any platform wakes that session with an internal event; a

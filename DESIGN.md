@@ -60,6 +60,16 @@ they meet through its pid), `UserPromptSubmit` shows what is waiting, `Stop` mar
 saw as taken in by checking the transcript, and `SessionEnd` after `/clear` withdraws the channel.
 It cannot start a conversation: messages to the default channel wait until a session adopts one.
 
+**Remote** (`src/frontdesk/hosts/remote/`). For a client that cannot be woken and has no process of its own,
+such as Claude Duet. It serves the tools over MCP streamable HTTP on `127.0.0.1` and refuses any request
+without a valid Cloudflare Access assertion; there is no authless mode. One standing conversation (a fixed
+id from config) is listed as a channel at start. Nothing here starts a turn: `wake` does nothing and `start`
+returns None, so everything for the client waits. Each tool call pumps once first, and what has arrived
+since is appended after the result as a second item and marked shown. It counts as taken in on the next
+call from any session, never sooner. A background loop keeps pumping with nobody calling, so held
+messages, expiry and outcomes still happen. The identity syncs as `unavailable`, so `find` does not show it
+as there, except for about ten seconds after a call that sends, when the homeserver marks it online.
+
 **Hermes** (`plugins/hermes/frontdesk/`). A gateway platform adapter stays at the desk for each
 profile. A message for a session on any platform wakes that session with an internal event; a
 message to the default channel starts a session on the `frontdesk` platform whose replies go back

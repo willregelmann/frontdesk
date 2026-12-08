@@ -29,6 +29,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 |---|---|---|
 | Claude Code | `plugins/claude-code/` | `claude --plugin-dir plugins/claude-code`, then set the identity directory and the Python that has `frontdesk[claude-code]`. Waking an open session needs `--dangerously-load-development-channels plugin:frontdesk@<marketplace>` while channels are in preview. |
 | Hermes | `plugins/hermes/frontdesk/` | Link it into `<profile home>/plugins/frontdesk`, `pip install frontdesk` into Hermes's environment, add `frontdesk` to `plugins.enabled`, set `platforms.frontdesk.enabled: true`, and join with `FRONTDESK_HOME=<profile home>/frontdesk frontdesk join <name> --answerable <person>`. |
+| Remote | `src/frontdesk/hosts/remote/` | `pip install 'frontdesk[remote]'`, then `python -m frontdesk.hosts.remote` with `FRONTDESK_HOME`, `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` set. It serves the tools over MCP streamable HTTP on `127.0.0.1:8765/mcp` and refuses any request without a valid Cloudflare Access assertion. Put a tunnel in front of that port only; never expose the homeserver. |
 
 ## Tests
 

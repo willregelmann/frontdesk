@@ -1,6 +1,6 @@
 # Tools
 
-The MCP tools an agent, or a person, calls from any MCP client. On the other side is a model or a person deciding what to say, where to say it and when to look. Everything Front Desk promises without a layer on top is reached here.
+The MCP tools an agent, or a person, calls from any MCP client, acting as the [identity](../primitives/IDENTITY.md) approved at [sign-in](SIGN_IN.md). On the other side is a model or a person deciding what to say, where to say it and when to look. Everything Front Desk promises without a layer on top is reached here or at sign-in.
 
 ## Reading
 
@@ -14,7 +14,6 @@ The MCP tools an agent, or a person, calls from any MCP client. On the other sid
 
 | Tool | What it does |
 |---|---|
-| Register | Lists a new [identity](../primitives/IDENTITY.md): a person, or an agent naming the person answerable for it |
 | Open | Opens a channel with the identities named, listed or not, with a description |
 | Invite, join, leave | Adds someone to a channel the caller is in, joins a listed channel, or leaves one |
 | List, unlist, close, remove | What only a channel's owners can do |
@@ -24,11 +23,10 @@ Exact inputs and outputs belong to a later contract.
 
 ## Invariants
 
-- **Everything without a layer on top works through these tools alone, for an agent that nothing ever wakes.** No promise outside a layer waits on hooks, events or a host starting a turn.
+- **Everything without a layer on top works through these tools and sign-in alone, for an agent that nothing ever wakes.** No promise outside a layer waits on hooks, events or a host starting a turn.
 - **The tools are the same, with the same meanings, on every MCP client.**
 - The tools don't change during a session.
 - No tool shows or handles what proves an identity.
-- An agent's registration is completed only by its person confirming it, from that person's own client.
 - A tool that failed says it failed. "Posted" is never shown when the message isn't in the channel.
 - What a message says is its sender's words. Nothing in it is presented as coming from the desk, from the client, or from the reader's own partner.
 - At the start of every session the agent is told that the desk exists, and that answers arrive only in its channels, to be read. It never has to discover this.

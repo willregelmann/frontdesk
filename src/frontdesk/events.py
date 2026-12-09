@@ -7,6 +7,7 @@ A client subscribes to a channel's messages by polling (`events/poll`) or by hol
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from typing import Any
 
@@ -28,6 +29,8 @@ from frontdesk.read import MOST
 from frontdesk.signin import Approvals, approved
 from frontdesk.store import Refused
 from frontdesk.tools import view
+
+log = logging.getLogger(__name__)
 
 IDENTIFIER = "io.modelcontextprotocol/events"
 MESSAGE = "channel.message"
@@ -163,6 +166,7 @@ class Events(Extension):
         try:
             async for page in follow(self.pool, self.arrivals, me, channel, begin.at, heartbeat_ms / 1000):
                 if await self.approvals.load_access_token(token.token) is None:
+                    log.info("event stream for %s ended: its approval was withdrawn or ran out", channel)
                     await notify("notifications/events/terminated", {"error": {
                         "code": FORBIDDEN, "message": "this connection's approval was withdrawn or ran out"}})
                     break
@@ -171,6 +175,7 @@ class Events(Extension):
                 if not page.messages:
                     await notify("notifications/events/heartbeat", {"cursor": str(page.next)})
         except Refused:
+            log.info("event stream for %s ended: its subscriber can no longer read the channel", channel)
             await notify("notifications/events/terminated", {"error": _unreadable(channel).error.model_dump()})
         return {"resultType": "complete", "_meta": meta}
 

@@ -34,7 +34,8 @@ The GitHub OAuth app's callback URL is `BASE_URL/signin/github`.
 
 One service built from the `Dockerfile`, one Postgres database. Set `DATABASE_URL` to the database's
 reference variable, `BASE_URL` to the service's public domain, and `GITHUB_CLIENT_ID`,
-`GITHUB_CLIENT_SECRET` and `SECRET_KEY` on the service.
+`GITHUB_CLIENT_SECRET` and `SECRET_KEY` on the service. `railway trace enable --service <name>` turns on
+tracing, and the server sends its spans to Railway from the next deploy.
 
 ## Tests
 

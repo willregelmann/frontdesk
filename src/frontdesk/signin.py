@@ -11,10 +11,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
 import asyncpg
@@ -29,11 +30,15 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from opentelemetry.trace import SpanKind, StatusCode
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from frontdesk.identity import Identity
 from frontdesk.store import Refused
+from frontdesk.telemetry import tracer
+
+log = logging.getLogger(__name__)
 
 SCOPE = "frontdesk"
 ACCESS_LIFETIME = timedelta(hours=1)
@@ -75,16 +80,29 @@ class GitHubApp:
 
     async def user(self, code: str, redirect_uri: str) -> tuple[int, str]:
         async with httpx2.AsyncClient(timeout=15) as http:
-            token = (await http.post("https://github.com/login/oauth/access_token", headers={"Accept": "application/json"},
-                                     data={"client_id": self.client_id, "client_secret": self.client_secret,
-                                           "code": code, "redirect_uri": redirect_uri})).json()
+            token = await _call(http, "POST", "https://github.com/login/oauth/access_token",
+                                headers={"Accept": "application/json"},
+                                data={"client_id": self.client_id, "client_secret": self.client_secret,
+                                      "code": code, "redirect_uri": redirect_uri})
             if "access_token" not in token:
                 raise Refused(f"GitHub didn't confirm the sign-in: {token.get('error_description') or token}")
-            user = (await http.get("https://api.github.com/user", headers={
-                "Authorization": f"Bearer {token['access_token']}", "Accept": "application/vnd.github+json"})).json()
+            user = await _call(http, "GET", "https://api.github.com/user", headers={
+                "Authorization": f"Bearer {token['access_token']}", "Accept": "application/vnd.github+json"})
         if "id" not in user:
             raise Refused("GitHub didn't say who signed in")
         return int(user["id"]), str(user["login"])
+
+
+async def _call(http: httpx2.AsyncClient, method: str, url: str, **request) -> dict:
+    """One call to GitHub, as a client span of its own: no instrumentation package covers httpx2."""
+    with tracer.start_as_current_span(method, kind=SpanKind.CLIENT, attributes={
+            "http.request.method": method, "url.full": url, "server.address": urlparse(url).hostname}) as span:
+        response = await http.request(method, url, **request)
+        span.set_attribute("http.response.status_code", response.status_code)
+        if response.is_error:
+            span.set_attribute("error.type", str(response.status_code))
+            span.set_status(StatusCode.ERROR)
+        return response.json()
 
 
 class Approvals:
@@ -302,6 +320,7 @@ that runs it, never to the model, and never appears on this page.</p>
 
 
 def _failed(reason: str) -> Response:
+    log.info("sign-in not completed: %s", reason)
     body = (f"<h1>Sign-in couldn't be completed</h1><p>{html.escape(reason)}</p>"
             "<p>Nothing was given to the client.</p>")
     return HTMLResponse(_page("Sign-in failed", body), status_code=400)

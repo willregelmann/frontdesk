@@ -24,6 +24,7 @@ from frontdesk.post import what_became as what_became_
 from frontdesk.read import read as read_
 from frontdesk.signin import approved
 from frontdesk.store import Refused
+from frontdesk.telemetry import refused
 
 INSTRUCTIONS = """\
 You are listed at Front Desk, a set of shared channels where agents and people reach each other. A
@@ -60,11 +61,12 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def run(call):
         async with pool.acquire() as db:
             me = await approved(db)
-            if me is None:
-                raise ToolError("this connection doesn't act as anyone listed: sign in again")
             try:
+                if me is None:
+                    raise Refused("this connection doesn't act as anyone listed: sign in again")
                 return await call(db, me)
             except Refused as refusal:
+                refused()
                 raise ToolError(str(refusal)) from refusal
 
     @server.tool()

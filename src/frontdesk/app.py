@@ -9,14 +9,19 @@ from urllib.parse import urlparse
 
 import asyncpg
 import uvicorn
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-from frontdesk import store, tools
+from frontdesk import store, telemetry, tools
 from frontdesk.deliver import Arrivals
 from frontdesk.events import Events
 from frontdesk.signin import SCOPE, Approvals, GitHub, GitHubApp, Pages
@@ -30,13 +35,17 @@ class Config:
     github_client_secret: str
     secret_key: str
     port: int = 8000
+    traces_endpoint: str | None = None
+    version: str | None = None
 
     @classmethod
     def from_env(cls) -> Config:
         return cls(database_url=os.environ["DATABASE_URL"], base_url=os.environ["BASE_URL"].rstrip("/"),
                    github_client_id=os.environ["GITHUB_CLIENT_ID"],
                    github_client_secret=os.environ["GITHUB_CLIENT_SECRET"],
-                   secret_key=os.environ["SECRET_KEY"], port=int(os.environ.get("PORT", "8000")))
+                   secret_key=os.environ["SECRET_KEY"], port=int(os.environ.get("PORT", "8000")),
+                   traces_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
+                   version=os.environ.get("OTEL_SERVICE_VERSION"))
 
 
 def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: str) -> Starlette:
@@ -48,7 +57,8 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
                         revocation_options=RevocationOptions(enabled=True), required_scopes=[SCOPE])
     arrivals = Arrivals(pool)
     server = MCPServer("frontdesk", instructions=tools.INSTRUCTIONS, auth_server_provider=approvals, auth=auth,
-                       extensions=[Events(pool, arrivals, approvals)], lifespan=arrivals.running)
+                       extensions=[Events(pool, arrivals, approvals)], middleware=[telemetry.Refusals()],
+                       lifespan=arrivals.running)
     tools.register(server, pool)
     pages = Pages(approvals, github, secret_key)
     server.custom_route("/signin", ["GET"])(pages.start)
@@ -61,16 +71,27 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
 
     server.custom_route("/health", ["GET"])(health)
     host = urlparse(base_url).netloc
-    return server.streamable_http_app(transport_security=TransportSecuritySettings(
+    app = server.streamable_http_app(transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True, allowed_hosts=[host], allowed_origins=[base_url]))
+    telemetry.trace_requests(app)
+    return app
+
+
+def listen(app: Starlette, host: str, port: int) -> uvicorn.Server:
+    """No access log: it would record sign-in codes from query strings, and Railway's edge already logs every
+    request without them."""
+    return uvicorn.Server(uvicorn.Config(app, host=host, port=port, proxy_headers=True, forwarded_allow_ips="*",
+                                         log_config=None, access_log=False))
 
 
 async def serve(config: Config) -> None:
+    telemetry.log_as_json_lines()
+    if config.traces_endpoint:
+        telemetry.start_tracing(OTLPSpanExporter(), config.version)
     pool = await store.connect(config.database_url)
     app = create_app(pool, config.base_url, GitHubApp(config.github_client_id, config.github_client_secret),
                      config.secret_key)
-    await uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=config.port, proxy_headers=True,
-                                        forwarded_allow_ips="*")).serve()
+    await listen(app, "0.0.0.0", config.port).serve()
 
 
 def main() -> None:

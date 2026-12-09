@@ -80,15 +80,43 @@ Configuration is read from the environment by `app.Config.from_env`:
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app whose callback URL is `BASE_URL/signin/github`. |
 | `SECRET_KEY` | Signs the approval form. Any long random string. |
 | `PORT` | Where to listen. Defaults to 8000. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to send traces over OTLP. Without it nothing is traced. The exporter also reads `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and the resource reads `OTEL_SERVICE_NAME`. Railway sets all four once tracing is on for the service. |
+| `OTEL_SERVICE_VERSION` | Recorded as `service.version` on every span. Railway sets it to the commit for a deploy from GitHub, and to the deployment id for `railway up`. |
 
 On Railway it is one service built from the `Dockerfile` and one managed Postgres, with
 `DATABASE_URL` referenced from the database and the rest set on the service. `/health` checks the
 database.
+
+## Telemetry
+
+`telemetry.py` holds what the server says about itself.
+
+- **Logs** are one JSON object per line on stdout, with `level`, `logger`, `message`, the `trace_id`
+  and `span_id` of the active span, and `exception` with the traceback when there is one. Railway
+  reads `level` and `message`, and every other field can be filtered with `@field`. A refused tool
+  call (logged by the SDK), a sign-in that didn't complete and an event stream that ended are logged at
+  info with why. An exception that escapes is logged at error by the SDK or by uvicorn.
+  There is no access log: Railway's edge already records every request, without its query string.
+- **Traces** go over OTLP to the endpoint above. Every HTTP request has a server span named after its
+  route, inside it the SDK's span for each MCP message (`tools/call post`, `events/poll
+  channel.message`), and inside that a client span for each database statement (without its
+  parameters) and each call to GitHub. Query strings keep only their parameter names, because sign-in
+  carries one-time codes and state in them. The `Dockerfile` excludes `/health` and the ASGI send and
+  receive spans through the environment, which is the only way the Starlette instrumentation takes them.
+- **A refusal is not a failure.** A message the desk refuses (a `Refused`, or an error reply other
+  than an internal error) marks its span `frontdesk.refused` with status OK, so a span with status
+  error means the desk failed. The SDK still sets `error.type` on those spans. A tool call whose
+  arguments fail the tool's schema is still marked failed: the SDK rejects it before any of the desk's
+  code runs.
+- An `events/stream` span lasts as long as its stream is open, so it doesn't belong in a latency panel.
+- Nothing exports metrics: Railway's receiver takes traces only, and its own metrics cover requests,
+  CPU, memory and disk.
 
 ## Tests
 
 The tests run against a real Postgres started by `pgserver`, a fresh database per test, and against
 the whole server listening on a local port (event streams have to arrive while their request is still open): OAuth sign-in through the real endpoints, then tool calls through the
 SDK's streamable HTTP client with the bearer token it issued. GitHub is the one thing faked, at the
-edge of the process. Each test is named after the invariant it checks and says which map file that
-comes from.
+edge of the process. Each test is named after the behaviour it checks, and a test of an invariant
+says which map file that comes from. `conftest.py` sends spans to an in-memory exporter, so a test can
+read the spans its requests made.

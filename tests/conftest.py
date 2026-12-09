@@ -13,12 +13,13 @@ import asyncpg
 import httpx2
 import pgserver
 import pytest
-import uvicorn
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from frontdesk import store
-from frontdesk.app import create_app
+from frontdesk import store, telemetry
+from frontdesk.app import create_app, listen
 from frontdesk.identity import Identity
 
 _github_ids = itertools.count(1000)
@@ -29,6 +30,21 @@ def postgres():
     server = pgserver.get_server(tempfile.mkdtemp(), cleanup_mode="delete")
     yield server
     server.cleanup()
+
+
+_exported = InMemorySpanExporter()
+telemetry.start_tracing(_exported, "test")
+
+
+@pytest.fixture
+def spans():
+    """The spans finished while the test runs, once the tracer has flushed them."""
+    _exported.clear()
+
+    def finished():
+        trace.get_tracer_provider().force_flush()
+        return _exported.get_finished_spans()
+    return finished
 
 
 @pytest.fixture
@@ -72,8 +88,7 @@ async def desk(pool):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    server = uvicorn.Server(uvicorn.Config(create_app(pool, base, FakeGitHub(), "test-secret"), host="127.0.0.1",
-                                           port=port, log_level="warning"))
+    server = listen(create_app(pool, base, FakeGitHub(), "test-secret"), "127.0.0.1", port)
     serving = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)

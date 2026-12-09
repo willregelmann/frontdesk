@@ -10,12 +10,15 @@ from urllib.parse import urlparse
 import asyncpg
 import uvicorn
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
 from frontdesk import store, tools
+from frontdesk.deliver import Arrivals
+from frontdesk.events import Events
 from frontdesk.signin import SCOPE, Approvals, GitHub, GitHubApp, Pages
 
 
@@ -43,7 +46,10 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
                         client_registration_options=ClientRegistrationOptions(
                             enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
                         revocation_options=RevocationOptions(enabled=True), required_scopes=[SCOPE])
-    server = tools.build(pool, approvals, auth)
+    arrivals = Arrivals(pool)
+    server = MCPServer("frontdesk", instructions=tools.INSTRUCTIONS, auth_server_provider=approvals, auth=auth,
+                       extensions=[Events(pool, arrivals, approvals)], lifespan=arrivals.running)
+    tools.register(server, pool)
     pages = Pages(approvals, github, secret_key)
     server.custom_route("/signin", ["GET"])(pages.start)
     server.custom_route("/signin/github", ["GET"])(pages.github_returned)

@@ -19,6 +19,7 @@ from uuid import UUID
 
 import asyncpg
 import httpx2
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -47,6 +48,12 @@ def _hash(token: str) -> str:
 
 def _later(lifetime: timedelta) -> datetime:
     return datetime.now(UTC) + lifetime
+
+
+async def approved(db: asyncpg.Connection) -> Identity | None:
+    """The listed identity the current request's token was approved for."""
+    token = get_access_token()
+    return await Identity.get(db, UUID(token.subject)) if token and token.subject else None
 
 
 class GitHub(Protocol):

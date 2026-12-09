@@ -12,9 +12,6 @@ from typing import Any, Literal
 from uuid import UUID
 
 import asyncpg
-from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.provider import OAuthAuthorizationServerProvider
-from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -25,6 +22,7 @@ from frontdesk.message import Message
 from frontdesk.post import post as post_
 from frontdesk.post import what_became as what_became_
 from frontdesk.read import read as read_
+from frontdesk.signin import approved
 from frontdesk.store import Refused
 
 INSTRUCTIONS = """\
@@ -50,26 +48,20 @@ reads all of it, in the same order, from their own place.
 """
 
 
-def _view(message: Message) -> dict[str, Any]:
+def view(message: Message) -> dict[str, Any]:
+    """A message as every surface shows it."""
     return {"n": message.seq, "id": str(message.id), "from": message.sender_name, "from_kind": message.sender_kind,
             "text": message.text, "answers": message.answers_seq, "arrive": message.arrive,
             "for": message.for_names, "posted": message.posted_at.isoformat(),
             "sender_had_read_to": message.sender_place - 1}
 
 
-def build(pool: asyncpg.Pool, approvals: OAuthAuthorizationServerProvider, auth: AuthSettings) -> MCPServer:
-    server = MCPServer("frontdesk", instructions=INSTRUCTIONS, auth_server_provider=approvals, auth=auth)
-
-    async def acting(db: asyncpg.Connection) -> Identity:
-        token = get_access_token()
-        identity = await Identity.get(db, UUID(token.subject)) if token and token.subject else None
-        if identity is None:
-            raise ToolError("this connection doesn't act as anyone listed: sign in again")
-        return identity
-
+def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def run(call):
         async with pool.acquire() as db:
-            me = await acting(db)
+            me = await approved(db)
+            if me is None:
+                raise ToolError("this connection doesn't act as anyone listed: sign in again")
             try:
                 return await call(db, me)
             except Refused as refusal:
@@ -91,7 +83,7 @@ def build(pool: asyncpg.Pool, approvals: OAuthAuthorizationServerProvider, auth:
 
         async def call(db, me):
             page = await read_(db, me, channel, start=start, since=when, limit=limit)
-            return {"channel": page.channel, "messages": [_view(m) for m in page.messages], "next": page.next,
+            return {"channel": page.channel, "messages": [view(m) for m in page.messages], "next": page.next,
                     "more": page.more, "closed": page.closed}
         return await run(call)
 
@@ -174,5 +166,3 @@ def build(pool: asyncpg.Pool, approvals: OAuthAuthorizationServerProvider, auth:
             await (await Channel.get(db, channel)).close(db, me)
             return {"closed": channel}
         return await run(call)
-
-    return server

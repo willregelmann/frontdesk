@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import re
 import secrets
+import socket
 import tempfile
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
@@ -12,6 +13,7 @@ import asyncpg
 import httpx2
 import pgserver
 import pytest
+import uvicorn
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
@@ -19,7 +21,6 @@ from frontdesk import store
 from frontdesk.app import create_app
 from frontdesk.identity import Identity
 
-BASE = "http://localhost"
 _github_ids = itertools.count(1000)
 
 
@@ -65,27 +66,26 @@ class FakeGitHub:
 
 @pytest.fixture
 async def desk(pool):
-    """The whole server, in process, with a browser-like HTTP client."""
-    app = create_app(pool, BASE, FakeGitHub(), "test-secret")
-    started, stop = asyncio.Event(), asyncio.Event()
-
-    # The server's lifespan runs task groups that must be left in the task that entered them.
-    async def serve():
-        async with app.router.lifespan_context(app):
-            started.set()
-            await stop.wait()
-
-    server = asyncio.create_task(serve())
-    await started.wait()
-    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url=BASE) as http:
-        yield Desk(app, http)
-    stop.set()
-    await server
+    """The whole server, listening on a local port, with a browser-like HTTP client. A real socket rather than an
+    in-process transport, because event streams have to arrive while the request is still open."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(pool, base, FakeGitHub(), "test-secret"), host="127.0.0.1",
+                                           port=port, log_level="warning"))
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    async with httpx2.AsyncClient(base_url=base) as http:
+        yield Desk(base, http)
+    server.should_exit = True
+    await serving
 
 
 class Desk:
-    def __init__(self, app, http):
-        self.app, self.http = app, http
+    def __init__(self, base, http):
+        self.base, self.http = base, http
 
     async def register_client(self) -> dict:
         response = await self.http.post("/register", json={
@@ -120,7 +120,7 @@ class Desk:
         authorize = await self.http.get("/authorize", params={
             "response_type": "code", "client_id": client["client_id"], "redirect_uri": "http://localhost:9999/callback",
             "code_challenge": challenge, "code_challenge_method": "S256", "state": "xyz", "scope": "frontdesk",
-            "resource": f"{BASE}/mcp"})
+            "resource": f"{self.base}/mcp"})
         assert authorize.status_code == 302, authorize.text
         return authorize.headers["location"]
 
@@ -129,7 +129,7 @@ class Desk:
         code = parse_qs(urlparse(approved.headers["location"]).query)["code"][0]
         response = await self.http.post("/token", data={
             "grant_type": "authorization_code", "code": code, "redirect_uri": "http://localhost:9999/callback",
-            "client_id": self.client["client_id"], "code_verifier": self.verifier, "resource": f"{BASE}/mcp"})
+            "client_id": self.client["client_id"], "code_verifier": self.verifier, "resource": f"{self.base}/mcp"})
         assert response.status_code == 200, response.text
         return response.json()
 
@@ -138,7 +138,6 @@ class Desk:
 
     @asynccontextmanager
     async def mcp(self, access_token: str):
-        http = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.app), base_url=BASE,
-                                  headers={"Authorization": f"Bearer {access_token}"})
-        async with http, Client(streamable_http_client(f"{BASE}/mcp", http_client=http)) as client:
+        http = httpx2.AsyncClient(base_url=self.base, headers={"Authorization": f"Bearer {access_token}"})
+        async with http, Client(streamable_http_client(f"{self.base}/mcp", http_client=http)) as client:
             yield client

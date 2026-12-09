@@ -13,6 +13,7 @@ from frontdesk.identity import Identity
 from frontdesk.message import Message
 from frontdesk.store import Refused
 
+ARRIVALS = "arrivals"
 _COLUMNS = "id, description, listed, opened_by, closed_at IS NOT NULL AS closed, last_seq"
 
 
@@ -151,6 +152,9 @@ class Channel:
             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             id, self.id, seq, sender.id, text, answered, arrive, [i.id for i in for_members],
             members[sender.id].place)
+        # Postgres sends a notification when the transaction commits, so nobody is woken for a message that
+        # was never added.
+        await db.execute("SELECT pg_notify($1, $2)", ARRIVALS, self.id)
         return await Message.get(db, id)
 
     async def start_at(self, db: asyncpg.Connection, since: datetime) -> int:

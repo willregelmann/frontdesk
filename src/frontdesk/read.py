@@ -19,9 +19,26 @@ MOST = 200
 class Page:
     channel: str
     messages: list[Message]
+    start: int
     next: int
     more: bool
     closed: bool
+
+
+async def fetch(db: asyncpg.Connection, reader: Identity, channel: str, start: int | None, limit: int) -> Page:
+    """Messages from ``start``, or from the end when it is None, moving nobody's place. Read and Deliver both
+    page through a channel with it, so their pointers are the same pointers."""
+    target = await Channel.get(db, channel)
+    if not await target.readable_by(db, reader):
+        raise Refused(f"you can't read {channel}")
+    end = target.last_seq + 1
+    # A pointer past the end would count messages not yet posted as taken in, so it stops at the end.
+    start = end if start is None else max(1, min(start, end))
+    limit = max(1, min(limit, MOST))
+    messages = await Message.in_channel(db, channel, start, limit + 1)
+    page = messages[:limit]
+    return Page(channel=channel, messages=page, start=start, next=page[-1].seq + 1 if page else start,
+                more=len(messages) > limit, closed=target.closed)
 
 
 async def read(db: asyncpg.Connection, reader: Identity, channel: str, *, start: int | None = None,
@@ -30,19 +47,12 @@ async def read(db: asyncpg.Connection, reader: Identity, channel: str, *, start:
     where this read starts: everything before it is now taken in. Someone reading as answerable for a member
     moves no place."""
     target = await Channel.get(db, channel)
-    if not await target.readable_by(db, reader):
-        raise Refused(f"you can't read {channel}")
     member = await target.member(db, reader)
     if since is not None:
         start = await target.start_at(db, since)
     elif start is None:
         start = member.place if member else 1
-    # A pointer past the end would count messages not yet posted as taken in, so it stops at the end.
-    start = max(1, min(start, target.last_seq + 1))
-    limit = max(1, min(limit, MOST))
-    messages = await Message.in_channel(db, channel, start, limit + 1)
-    page = messages[:limit]
+    page = await fetch(db, reader, channel, start, limit)
     if member is not None:
-        await target.move_place(db, reader, start)
-    return Page(channel=channel, messages=page, next=page[-1].seq + 1 if page else start,
-                more=len(messages) > limit, closed=target.closed)
+        await target.move_place(db, reader, page.start)
+    return page

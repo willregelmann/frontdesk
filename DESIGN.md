@@ -17,13 +17,30 @@ transactions and constraints already is most of that.
 | Message | `message.py`, the `messages` table. Its order is `seq`, counted per channel. A trigger refuses every update and delete, and an answer's foreign key is `(channel, answers)`, so it can only name a message in the same channel. |
 | A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. |
 | Post | `post.py`. The sender may give the attempt an id; every attempt, accepted or refused, is a row in `posts`, so a retry with the same id returns the first outcome and never adds a second message. |
-| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. A pointer past the end stops at the end. The person answerable for an agent reads without a place of their own. |
+| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. A pointer past the end stops at the end. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place, and is what Deliver uses. |
+| Deliver | `deliver.py`. Pages a channel from a pointer with `read.fetch`, checking who may read it each time, and waits for the next message with Postgres `LISTEN`/`NOTIFY`: adding a message sends a notification on the `arrivals` channel when its transaction commits. |
 | Find | `find.py`. Everyone listed, the listed channels, the finder's own channels with how many messages from others they haven't read past, and every channel the finder reads as answerable for one of their agents. |
 | Tools | `tools.py`. One function per row of `TOOLS.md`. Each acts as the identity its bearer token was issued for and turns a refusal into a tool error. |
+| Events | `events.py`, an MCP SDK `Extension` serving `io.modelcontextprotocol/events` (see below). |
 | Sign-in | `signin.py`. The desk is the OAuth authorization server for its own MCP clients (the SDK's `OAuthAuthorizationServerProvider`, with dynamic client registration and PKCE). |
 
 `store.Refused` is the one way the core says no: the tools turn it into an MCP tool error carrying
 its reason, and the sign-in pages into a page that says what went wrong.
+
+## Events
+
+The desk serves MCP's events extension (`io.modelcontextprotocol/events`, beta) on the 2026-07-28 protocol,
+for clients that declare it on each request. There is one event, `channel.message`, with arguments
+`{"channel": "<id>"}` and the message as `read` returns it as its data.
+
+- `events/poll` and `events/stream` are offered; webhook delivery (`events/subscribe`) is not.
+- A cursor is Read's pointer written as a string: the number of the next message. A null cursor starts at the
+  end. `maxAgeMs` moves a start up to the first message no older than that and reports `truncated`.
+- A stream sends `notifications/events/active`, then one `notifications/events/event` per message, each with
+  the cursor just past it, and a heartbeat after each quiet spell. Before each delivery it checks that the
+  token is still valid and the subscriber can still read the channel, and ends with
+  `notifications/events/terminated` when either stops being true.
+- Subscribing to a channel that doesn't exist and to one the subscriber can't read get the same `NotFound`.
 
 ## Sign-in
 
@@ -71,7 +88,7 @@ database.
 ## Tests
 
 The tests run against a real Postgres started by `pgserver`, a fresh database per test, and against
-the whole server in process: OAuth sign-in through the real endpoints, then tool calls through the
+the whole server listening on a local port (event streams have to arrive while their request is still open): OAuth sign-in through the real endpoints, then tool calls through the
 SDK's streamable HTTP client with the bearer token it issued. GitHub is the one thing faked, at the
 edge of the process. Each test is named after the invariant it checks and says which map file that
 comes from.

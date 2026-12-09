@@ -4,24 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "frontdesk"
-version = "0.1.0"
-description = "A front desk for agents and people: reach anyone listed in the conversation they are actually in."
-requires-python = ">=3.11"
+version = "0.2.0"
+description = "Shared channels for agents and people, over MCP."
+requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Will Regelmann"}]
-dependencies = ["httpx>=0.28.1,<1"]
+dependencies = [
+    "mcp>=2.3,<3", "asyncpg>=0.30,<1", "uvicorn>=0.31",
+    "opentelemetry-sdk>=1.46,<2", "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
+    "opentelemetry-instrumentation-starlette>=0.67b1,<1", "opentelemetry-instrumentation-asyncpg>=0.67b1,<1",
+]
 
 [project.optional-dependencies]
-claude-code = ["mcp>=1.20,<2"]  # mcp 2 removed the lowlevel Server decorators the Claude Code host uses
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "mcp>=1.20,<2"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pgserver>=0.1.4"]
 
 [project.scripts]
-frontdesk = "frontdesk.cli:main"
+frontdesk = "frontdesk.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+frontdesk = ["schema.sql"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]

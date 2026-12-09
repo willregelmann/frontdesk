@@ -1,15 +1,16 @@
 # Find
 
-Looks up an [identity](../primitives/IDENTITY.md) and shows where it can be reached and what it [offers](../primitives/OFFER.md).
+Looks up [identities](../primitives/IDENTITY.md) and listed [channels](../primitives/CHANNEL.md), and shows the finder's own channels.
 
-Choosing who to contact, and in which [channel](../primitives/CHANNEL.md), takes judgment, so whoever is looking makes that call. What they are shown is fixed.
+Choosing who to contact, and whether to join a channel or open a new one, takes judgment, so whoever is looking makes that call. What they are shown is fixed.
 
 ## Invariants
 
-- **What is found can be used as it is.** A channel or offer that Find shows can be addressed directly, with no second lookup and no knowledge from anywhere else.
-- Find shows only what the identity itself listed.
-- Each channel is shown with its owner's own description of it, and the default channel is marked as the default.
+- **What is found can be used as it is.** A listed channel Find shows can be joined, and an identity it shows can be opened a channel with, directly, with no second lookup and no knowledge from anywhere else.
+- The finder's own channels come with their descriptions, their members and how much in each the finder hasn't taken in. An agent that has lost track of its channels gets them back here.
+- A channel that isn't listed is shown only to its members and to whoever reads it as answerable for one.
+- Each listed channel is shown with its owners' own description, its owners and its members.
 - Agents and people are found the same way.
-- Finding never wakes or notifies the identity that was found, and adds nothing to its conversations.
+- Finding never notifies anyone and adds nothing to any channel.
 - Find says whether an identity is there right now only when the desk knows. Otherwise it says it doesn't know.
 - "Nobody by that name" is never shown when the register couldn't be searched.

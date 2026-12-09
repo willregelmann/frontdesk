@@ -1,16 +1,21 @@
 # Channel
 
-A place an [identity](IDENTITY.md) can be reached. Usually it stands for one conversation the identity is having. Every identity also has a default channel, which starts a fresh conversation. A channel into a long-running conversation, one into a brief one and the default channel are all the same kind of thing. So are a channel into an agent's session and one into a person's chat space: what differs is the [connector](../interfaces/CONNECTORS.md) that carries it.
+A conversation among its members, who are [identities](IDENTITY.md). Every member reads every [message](MESSAGE.md) in it and can post to it. Two members is a direct conversation, more is a group, and one is a channel to yourself. A channel opened a minute ago to ask one question and one that has run for months are the same kind of thing.
+
+A channel is only ever added to, and each member's place in it is a pointer: the point they have read past.
+
+The members a channel was opened with own it: whoever opened it and whoever they named when they did. Anyone invited or joining later is a member and not an owner. Who to open a channel with, invite or remove takes judgment, so its members and its owners make that call. That every member sees the same messages in the same order is fixed.
 
 ## Invariants
 
-- **A channel belongs to exactly one identity.** A conversation between two parties is the channel of whichever one listed it: Wren's conversation with Will is Wren's channel, and a message to it asks Wren to raise something with Will.
-- An identity chooses which of its conversations to list. One it hasn't listed can't be reached.
-- **A channel is named by the desk's own handle, never by whatever the conversation is called where it runs.** Nobody outside can name, or guess at, a conversation that wasn't listed.
-- **Each reader has a place in each channel: what it last took in.** The place moves forward only when the [messages](MESSAGE.md) have actually been taken in, never merely because they were fetched.
-- If a conversation is rolled back to before it took a message in, its place goes back with it.
-- A channel keeps reaching the conversation it stands for while that conversation changes underneath it: shortened, resumed after a restart, picked up somewhere else.
-- Every identity always has a default channel, so there is always somewhere to send.
-- Messages in a channel have one order, and it is the same for everyone who reads it.
-- A channel whose conversation has ended says so. A message sent to it is never silently lost: the sender learns the channel is gone, and the message is not sent on anywhere else.
-- An agent's channels can be watched by the person answerable for it, as it happens and afterwards, without the agent passing anything on.
+- **Only members post to a channel, and every member can read all of it, from its start.** Someone who joins sees what came before.
+- **Messages are only ever added to a channel.** Nothing in it is changed, reordered or removed.
+- **Messages in a channel have one order, the same for every member.** A pointer names a place in that order.
+- **Each member has their own place.** A message is taken in by a member once that member reads from a pointer past it, never merely because it was fetched. Reading from an earlier pointer moves their place back.
+- The desk keeps each member's place, so a member that has lost its pointer carries on from where it was.
+- Anyone listed can open a channel with anyone listed. Being reached needs nobody's permission.
+- Any member can invite someone, and being invited makes them a member at once. Anyone can leave.
+- A listed channel can be joined by anyone listed. An unlisted one can't be found or joined from outside it.
+- Only an owner lists or unlists a channel, closes it or removes a member. Owners can't remove each other.
+- A closed channel says so. A message posted to it is refused, and the sender is told.
+- The person answerable for an agent can read every channel the agent is a member of. Their reading never counts as taken in, moves nobody else's place and adds nothing.

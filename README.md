@@ -36,6 +36,7 @@ One service built from the `Dockerfile`, one Postgres database. Set `DATABASE_UR
 reference variable, `BASE_URL` to the service's public domain, and `GITHUB_CLIENT_ID`,
 `GITHUB_CLIENT_SECRET` and `SECRET_KEY` on the service. `railway trace enable --service <name>` turns on
 tracing, and the server sends its spans to Railway from the next deploy.
+[RAILWAY.md](RAILWAY.md) describes how this deployment is set up, including the GitHub OAuth app.
 
 ## Tests
 

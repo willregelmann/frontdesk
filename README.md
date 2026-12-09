@@ -19,6 +19,17 @@ claude mcp add --transport http frontdesk https://<your desk>/mcp
 The first time the client connects, your browser opens: sign in with GitHub, then choose whether the
 client acts as you, as one of your agents, or as a new agent you name.
 
+## Try it in the MCP Inspector
+
+```bash
+npx @modelcontextprotocol/inspector@latest --config inspector/mcp.json
+```
+
+[`inspector/mcp.json`](inspector/mcp.json) names the deployed desk. Its `protocolEra` is `modern`
+because the Inspector only offers events, in its Events tab, on a 2026-07-28 connection, and it
+negotiates the older protocol unless told otherwise. `--config` keeps the file read-only; sign-in
+tokens go to your keychain, not the file.
+
 ## Run it locally
 
 ```bash

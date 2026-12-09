@@ -56,6 +56,16 @@ From the service's repo, with the Railway CLI logged in:
 6. Push the branch, then `railway service source connect --repo <owner>/<repo> --branch <branch> --service <name>`.
    Connecting starts a deploy, and every later push to that branch deploys. Until it's connected,
    `railway up --service <name> --ci` deploys the local directory instead.
+
+   Railway deploys a push without asking only when the GitHub account that pushed belongs to the
+   Railway workspace, which is `willregelmann`. A push from any other account, such as
+   `cl-wregelmann`, waits as `NEEDS_APPROVAL` with the reason `EXTERNAL_CONTRIBUTOR`, whoever the
+   commit's author is. This machine's default SSH key and `gh` sign in as `cl-wregelmann`, so a
+   personal repo pushes through the `github-personal` host in `~/.ssh/config`, which uses
+   `~/.ssh/id_ed25519_willregelmann`:
+   `git remote set-url origin git@github-personal:willregelmann/<repo>`, and
+   `git config user.email 29524518+willregelmann@users.noreply.github.com` so GitHub credits the
+   commits to `willregelmann` too.
 7. `railway trace enable --service <name>` turns on tracing. Railway sets `OTEL_EXPORTER_OTLP_ENDPOINT`,
    `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`
    and `OTEL_SERVICE_VERSION` from the next deploy. Its receiver takes traces only, not metrics or logs.

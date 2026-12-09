@@ -111,6 +111,11 @@ database.
 - An `events/stream` span lasts as long as its stream is open, so it doesn't belong in a latency panel.
 - Nothing exports metrics: Railway's receiver takes traces only, and its own metrics cover requests,
   CPU, memory and disk.
+- **The dashboard** is `railway/dashboard.json`: each panel's RailQL query, what it reads and what
+  normal looks like, and where it sits on Railway's 12-column grid. `railway/push-dashboard.sh
+  [environment]` checks every query and then replaces that environment's dashboard with the file, so
+  the file is the source and a change made in Railway's UI is lost at the next push. Panel and item
+  ids are fixed UUIDs, and Railway refuses two panels with the same name in one environment.
 
 ## Tests
 

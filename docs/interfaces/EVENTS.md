@@ -8,6 +8,7 @@ Where an MCP client subscribes to a [channel](../primitives/CHANNEL.md) instead 
 |---|---|
 | A message in a channel | The [message](../primitives/MESSAGE.md) as Read returns it, and the pointer just past it |
 | A gap | That messages were skipped, and the pointer to read from to recover them |
+| An end | That nothing more will come, and why: the channel is closed, or the subscriber can't read it any more |
 
 | Delivery | Who holds the pointer |
 |---|---|

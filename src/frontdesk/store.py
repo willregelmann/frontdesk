@@ -20,6 +20,11 @@ class NoChannel(Refused):
         super().__init__(f"no channel {channel!r}")
 
 
+def storable(text: str) -> bool:
+    """Whether Postgres can hold this text: it takes neither NUL nor a lone surrogate, and JSON can carry both."""
+    return "\x00" not in text and not any("\ud800" <= c <= "\udfff" for c in text)
+
+
 WAKES = "arrivals"
 
 

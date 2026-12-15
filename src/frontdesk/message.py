@@ -8,6 +8,8 @@ from uuid import UUID
 
 import asyncpg
 
+from frontdesk.store import Refused, storable
+
 WAKE, WAIT = "wake", "wait"
 
 SELECT = """
@@ -40,10 +42,20 @@ class Message:
     def _from(cls, row: asyncpg.Record) -> Message:
         return cls(**{field: row[field] for field in cls.__dataclass_fields__})
 
-    @classmethod
-    async def get(cls, db: asyncpg.Connection, id: UUID) -> Message | None:
-        row = await db.fetchrow(SELECT + " WHERE m.id = $1", id)
-        return cls._from(row) if row else None
+    @staticmethod
+    async def add(db: asyncpg.Connection, channel: str, seq: int, sender: UUID, text: str, *, answers: int | None,
+                  arrive: str, for_members: list[UUID], sender_place: int) -> UUID:
+        """Add a message at its place in a channel. Only the channel knows what that place is."""
+        if arrive not in (WAKE, WAIT):
+            raise Refused("arrive is 'wake' or 'wait'")
+        if not text.strip():
+            raise Refused("a message needs some text")
+        if not storable(text):
+            raise Refused("a message's text can't contain NUL or half of a surrogate pair")
+        return await db.fetchval(
+            "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
+            "VALUES (gen_random_uuid(), $1, $2, $3, $4, (SELECT id FROM messages WHERE channel = $1 AND seq = $5), "
+            "$6, $7, $8) RETURNING id", channel, seq, sender, text, answers, arrive, for_members, sender_place)
 
     @classmethod
     async def in_channel(cls, db: asyncpg.Connection, channel: str, start: int, limit: int) -> list[Message]:

@@ -83,16 +83,31 @@ END $$;
 CREATE OR REPLACE TRIGGER messages_are_only_added BEFORE UPDATE OR DELETE ON messages
     FOR EACH ROW EXECUTE FUNCTION messages_are_only_added();
 
--- The record of every attempt to post. An accepted post has the id of its message.
-CREATE TABLE IF NOT EXISTS posts (
-    id uuid PRIMARY KEY,
+-- The record of every attempt to post, under the name its sender gave it. The name is kept as a hash, so that any
+-- string can be one.
+CREATE TABLE IF NOT EXISTS attempts (
     sender uuid NOT NULL REFERENCES identities (id),
-    channel text,
+    name_hash text NOT NULL,
+    channel text NOT NULL,
     state text NOT NULL CHECK (state IN ('accepted', 'refused')),
     reason text,
+    message uuid REFERENCES messages (id),
     at timestamptz NOT NULL DEFAULT now(),
-    CHECK ((state = 'refused') = (reason IS NOT NULL))
+    PRIMARY KEY (sender, name_hash),
+    CHECK ((state = 'refused') = (reason IS NOT NULL)),
+    CHECK ((state = 'accepted') = (message IS NOT NULL))
 );
+
+-- Attempts recorded before they had a table of their own, when an attempt and its message shared one id.
+DO $$
+BEGIN
+    IF to_regclass('posts') IS NOT NULL THEN
+        INSERT INTO attempts (sender, name_hash, channel, state, reason, message, at)
+            SELECT sender, encode(sha256(convert_to(id::text, 'UTF8')), 'hex'), channel, state, reason,
+                   CASE WHEN state = 'accepted' THEN id END, at
+            FROM posts ON CONFLICT DO NOTHING;
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS oauth_clients (
     client_id text PRIMARY KEY,

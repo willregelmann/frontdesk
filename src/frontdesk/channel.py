@@ -19,7 +19,7 @@ import asyncpg
 
 from frontdesk.identity import Identity
 from frontdesk.message import Message
-from frontdesk.store import NoChannel, Refused, wake
+from frontdesk.store import NoChannel, Refused, storable, wake
 
 
 class Standing(StrEnum):
@@ -77,7 +77,7 @@ class Channel:
     @classmethod
     async def seen_by(cls, db: asyncpg.Connection, who: Identity, id: str) -> Channel:
         """The channel as ``who`` stands to it. An outsider sees only a listed one."""
-        row = await db.fetchrow(_SEEN + " WHERE c.id = $2", who.id, id)
+        row = await db.fetchrow(_SEEN + " WHERE c.id = $2", who.id, id) if storable(id) else None
         channel = cls._from(row) if row else None
         if channel is None or (channel.standing is Standing.OUTSIDER and not channel.listed):
             raise NoChannel(id)
@@ -101,6 +101,8 @@ class Channel:
     @asynccontextmanager
     async def _changing(cls, db: asyncpg.Connection, who: Identity, id: str) -> AsyncIterator[Channel]:
         """The channel as ``who`` stands to it, held so nothing about it changes until the change commits."""
+        if not storable(id):
+            raise NoChannel(id)
         async with db.transaction():
             # A statement of its own: one that waits for the lock goes on to see the members as they were before
             # it waited, so standing has to be read by the next one.
@@ -205,9 +207,9 @@ class Channel:
             await db.execute("UPDATE channels SET closed_at = coalesce(closed_at, now()) WHERE id = $1", id)
 
     @classmethod
-    async def append(cls, db: asyncpg.Connection, sender: Identity, id: str, message: UUID, text: str, *,
-                     answers: int | None, arrive: str, for_members: list[Identity]) -> Message:
-        """Add a message at the end, in the one order every member reads."""
+    async def append(cls, db: asyncpg.Connection, sender: Identity, id: str, text: str, *, answers: int | None,
+                     arrive: str, for_members: list[Identity]) -> UUID:
+        """Add a message at the end, in the one order every member reads. Returns the message's id."""
         async with cls._changing(db, sender, id) as channel:
             channel._refuse_unless_member("post")
             channel._refuse_if_closed()
@@ -216,18 +218,13 @@ class Channel:
             strangers = [i.name for i in for_members if i.id not in members]
             if strangers:
                 raise Refused(f"not members of {id}: {', '.join(strangers)}")
-            answered = None
-            if answers is not None:
-                answered = await db.fetchval("SELECT id FROM messages WHERE channel = $1 AND seq = $2", id, answers)
-                if answered is None:
-                    raise Refused(f"there is no message {answers} in {id} for it to answer")
+            if answers is not None and not 1 <= answers < channel.end:
+                raise Refused(f"there is no message {answers} in {id} for it to answer")
+            message = await Message.add(db, id, channel.end, sender.id, text, answers=answers, arrive=arrive,
+                                        for_members=[i.id for i in for_members], sender_place=channel.place)
             await db.execute("UPDATE channels SET last_seq = $2 WHERE id = $1", id, channel.end)
-            await db.execute(
-                "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
-                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                message, id, channel.end, sender.id, text, answered, arrive, [i.id for i in for_members], channel.place)
             await wake(db, id)
-            return await Message.get(db, message)
+            return message
 
     def within(self, pointer: int) -> int:
         """The pointer, kept inside the channel: one past the end would take in messages not posted yet."""

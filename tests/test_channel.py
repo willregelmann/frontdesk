@@ -60,7 +60,7 @@ async def test_each_member_has_their_own_place_taken_in_only_by_reading_past(db)
     await post(db, ash, channel.id, "second")
 
     async def taken_in_by():
-        return (await what_became(db, ash, first.id)).taken_in_by
+        return (await what_became(db, ash, first.attempt)).taken_in_by
 
     page = await read(db, wren, channel.id)
     assert [m.text for m in page.messages] == ["first", "second"]
@@ -164,7 +164,7 @@ async def test_the_answerable_person_reads_every_channel_of_their_agent_without_
     await read(db, will, channel.id, start=page.next)
 
     assert [m.text for m in page.messages] == ["for kestrel"]
-    assert (await what_became(db, ash, said.id)).not_yet == ["kestrel"]
+    assert (await what_became(db, ash, said.attempt)).not_yet == ["kestrel"]
     assert [m.text for m in (await read(db, agent, channel.id)).messages] == ["for kestrel"]
 
 

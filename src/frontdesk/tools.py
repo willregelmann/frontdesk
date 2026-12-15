@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Literal
-from uuid import UUID
 
 import asyncpg
 from mcp.server.mcpserver import MCPServer
@@ -88,26 +87,28 @@ def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> Non
 
     @server.tool()
     async def post(channel: str, text: str, answers: int | None = None, arrive: Literal["wake", "wait"] = "wake",
-                   for_members: list[str] | None = None, id: str | None = None) -> dict:
+                   for_members: list[str] | None = None, attempt: str | None = None) -> dict:
         """Leave a message in a channel you are a member of. It comes back once the message is in the channel,
         which is all "accepted" means. `answers` is the number of the message this answers. `arrive` and
-        `for_members` are hints for whatever runs each member: wake now or wait, and who it is for. Reuse `id`
-        (a UUID) to retry a post safely: it is never added twice, and an attempt that was refused stays refused."""
+        `for_members` are hints for whatever runs each member: wake now or wait, and who it is for. `attempt` is
+        any name of your own for this attempt. Reuse it to retry safely: the message is never added twice, and an
+        attempt that was refused stays refused."""
         async def call(db, me):
             posted = await post_(db, me, channel, text, answers=answers, arrive=arrive,
-                                 for_members=for_members, id=UUID(id) if id else None)
+                                 for_members=for_members, attempt=attempt)
             if posted.state == "refused":
-                raise Refused(f"not posted: {posted.reason} (attempt {posted.id}, see what_became)")
-            return {"state": posted.state, "id": str(posted.id), "channel": posted.channel, "n": posted.seq}
+                raise Refused(f"not posted: {posted.reason} (attempt {posted.attempt}, see what_became)")
+            return {"state": posted.state, "attempt": posted.attempt, "channel": posted.channel, "n": posted.seq}
         return await run(call)
 
     @server.tool()
-    async def what_became(id: str) -> dict:
-        """What became of a message you posted: refused, or accepted and which members have taken it in, which is
-        null once you can no longer read the channel."""
+    async def what_became(attempt: str) -> dict:
+        """What became of a message you posted, by the `attempt` that post gave back: refused, or accepted and
+        which members have taken it in, which is null once you can no longer read the channel."""
         async def call(db, me):
-            became = await what_became_(db, me, UUID(id))
-            return {**asdict(became), "id": str(became.id)}
+            became = await what_became_(db, me, attempt)
+            return {"state": became.state, "attempt": became.attempt, "channel": became.channel, "n": became.seq,
+                    "reason": became.reason, "taken_in_by": became.taken_in_by, "not_yet": became.not_yet}
         return await run(call)
 
     @server.tool()

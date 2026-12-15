@@ -137,7 +137,7 @@ async def test_an_event_never_counts_as_taken_in(desk, db):
         await post(db, wren, channel.id, "and again")
         await next_event(next_frame)
 
-    assert (await what_became(db, wren, said.id)).not_yet == ["ash"]
+    assert (await what_became(db, wren, said.attempt)).not_yet == ["ash"]
     assert (await read(db, ash, channel.id)).start == 1
 
 

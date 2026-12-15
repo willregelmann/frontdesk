@@ -32,6 +32,8 @@ class Identity:
 
     @classmethod
     async def named(cls, db: asyncpg.Connection, name: str) -> Identity | None:
+        if not NAME.fullmatch(name.lower()):
+            return None
         row = await db.fetchrow(
             f"SELECT {_COLUMNS} FROM identities WHERE name = $1 AND left_at IS NULL", name.lower())
         return cls._from(row) if row else None

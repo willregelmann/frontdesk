@@ -20,7 +20,7 @@ async def test_everything_works_through_the_tools_and_sign_in_alone(desk):
         page = body(await client.call_tool("read", {"channel": channel}))
         await client.call_tool("post", {"channel": channel, "text": "green", "answers": page["messages"][0]["n"]})
     async with desk.mcp(ash) as client:
-        became = body(await client.call_tool("what_became", {"id": posted["id"]}))
+        became = body(await client.call_tool("what_became", {"attempt": posted["attempt"]}))
         page = body(await client.call_tool("read", {"channel": channel, "start": 2}))
 
     assert became["taken_in_by"] == [] and became["not_yet"] == ["wren"]

@@ -19,9 +19,7 @@ import asyncpg
 
 from frontdesk.identity import Identity
 from frontdesk.message import Message
-from frontdesk.store import NoChannel, Refused
-
-ARRIVALS = "arrivals"
+from frontdesk.store import NoChannel, Refused, wake
 
 
 class Standing(StrEnum):
@@ -170,7 +168,8 @@ class Channel:
             await db.execute(
                 "UPDATE members SET owner = true WHERE channel = $1 AND identity = ("
                 "SELECT identity FROM members WHERE channel = $1 AND left_at IS NULL "
-                "ORDER BY joined_at, identity LIMIT 1) AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL AND owner)", id)
+                "ORDER BY joined_at, identity LIMIT 1) "
+                "AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL AND owner)", id)
             await db.execute(
                 "UPDATE channels SET closed_at = now() WHERE id = $1 AND closed_at IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL)", id)
@@ -227,9 +226,7 @@ class Channel:
                 "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
                 "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 message, id, channel.end, sender.id, text, answered, arrive, [i.id for i in for_members], channel.place)
-            # Postgres sends a notification when the transaction commits, so nobody is woken for a message that
-            # was never added.
-            await db.execute("SELECT pg_notify($1, $2)", ARRIVALS, id)
+            await wake(db, id)
             return await Message.get(db, message)
 
     def within(self, pointer: int) -> int:

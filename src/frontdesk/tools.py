@@ -22,7 +22,7 @@ from frontdesk.message import Message
 from frontdesk.post import post as post_
 from frontdesk.post import what_became as what_became_
 from frontdesk.read import read as read_
-from frontdesk.signin import approved
+from frontdesk.signin import Approvals
 from frontdesk.store import Refused
 from frontdesk.telemetry import refused
 
@@ -57,14 +57,11 @@ def view(message: Message) -> dict[str, Any]:
             "sender_had_read_to": message.sender_place - 1}
 
 
-def register(server: MCPServer, pool: asyncpg.Pool) -> None:
+def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> None:
     async def run(call):
         async with pool.acquire() as db:
-            me = await approved(db)
             try:
-                if me is None:
-                    raise Refused("this connection doesn't act as anyone listed: sign in again")
-                return await call(db, me)
+                return await call(db, await approvals.acting(db))
             except Refused as refusal:
                 refused()
                 raise ToolError(str(refusal)) from refusal

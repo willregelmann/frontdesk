@@ -1,5 +1,6 @@
 """docs/interfaces/SIGN_IN.md and docs/primitives/IDENTITY.md"""
 
+import asyncio
 import json
 from urllib.parse import parse_qs, urlparse
 
@@ -60,11 +61,26 @@ async def test_a_client_acts_only_until_its_approval_is_withdrawn_or_runs_out(de
     withdrawn, expired = await desk.access("will", 1), await desk.access("will", 1)
     revoke = await desk.http.post("/revoke", data={"token": withdrawn, "client_id": desk.client["client_id"], "client_secret": ""})
     assert revoke.status_code == 200, revoke.text
-    await db.execute("UPDATE oauth_tokens SET expires_at = now() WHERE kind = 'access' AND NOT revoked")
+    await db.execute("UPDATE oauth_tokens SET expires_at = now() WHERE kind = 'access'")
 
     for token in (withdrawn, expired):
         response = await desk.http.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={})
         assert response.status_code == 401
+
+
+@pytest.mark.parametrize("revoked", ["access_token", "refresh_token"])
+async def test_withdrawing_an_approval_ends_everything_given_under_it_and_nothing_else(desk, revoked):
+    other = await desk.access("will", 1)
+    tokens = await desk.token(await desk.sign_in("will", 1))
+    client = {"client_id": desk.client["client_id"], "client_secret": ""}
+
+    await desk.http.post("/revoke", data={"token": tokens[revoked], **client})
+
+    used = await desk.http.post("/mcp", headers={"Authorization": f"Bearer {tokens['access_token']}"}, json={})
+    refreshed = await desk.http.post("/token", data={
+        "grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], **client})
+    assert (used.status_code, refreshed.status_code) == (401, 400)
+    assert await acting_as(desk, other) == "will"
 
 
 async def test_an_identity_stays_the_same_when_its_proof_changes_and_changing_it_takes_the_current_proof(desk):
@@ -106,6 +122,26 @@ async def test_a_registration_that_couldnt_be_made_says_so_and_gives_the_client_
 
     assert taken.status_code == 200 and "already taken" in taken.text
     assert "location" not in taken.headers
+
+
+async def test_a_choice_that_was_refused_can_be_made_again_on_the_same_page(desk):
+    await desk.access("will", 1, act_as="new", new_name="kestrel")
+    page = await desk.approval_page("wren", 2)
+
+    taken = await desk.decide(page, act_as="new", new_name="kestrel")
+    chosen = await desk.decide(taken, act_as="new", new_name="rook")
+
+    assert await acting_as(desk, (await desk.token(chosen))["access_token"]) == "rook"
+
+
+async def test_an_agent_is_registered_only_if_its_approval_goes_through(desk, db):
+    page = await desk.approval_page("will", 1)
+    names = ("kestrel", "rook", "wren", "ash")
+
+    answers = await asyncio.gather(*(desk.decide(page, act_as="new", new_name=name) for name in names))
+
+    assert sorted(answer.status_code for answer in answers) == [302, 400, 400, 400]
+    assert len([name for name in names if await Identity.named(db, name)]) == 1
 
 
 async def test_a_changed_approval_form_is_refused_and_gives_the_client_nothing(desk, db):

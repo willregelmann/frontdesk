@@ -18,7 +18,7 @@ transactions and constraints already is most of that.
 | A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. `channel.py` moves places, stops them at the end of the channel, counts what is unread and says who has taken a message in. |
 | Post | `post.py`. The sender may give the attempt an id; every attempt, accepted or refused, is a row in `posts`, so a retry with the same id returns the first outcome and never adds a second message. |
 | Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place, and is what Deliver uses. |
-| Deliver | `deliver.py`. Pages a channel from a pointer with `read.fetch`, checking who may read it each time, and waits for the next message with Postgres `LISTEN`/`NOTIFY`: adding a message sends a notification on the `arrivals` channel when its transaction commits. |
+| Deliver | `deliver.py`. Pages a channel from a pointer with `read.fetch`, checking who may read it each time, and waits for the next message with Postgres `LISTEN`/`NOTIFY`: adding a message sends a notification on the `arrivals` channel when its transaction commits (`store.wake`). |
 | Find | `find.py`. Everyone listed, the listed channels, the finder's own channels with how many messages from others they haven't read past, and every channel the finder reads as answerable for their agents, naming those agents. |
 | Tools | `tools.py`. One function per row of `TOOLS.md`. Each acts as the identity its bearer token was issued for and turns a refusal into a tool error. |
 | Events | `events.py`, an MCP SDK `Extension` serving `io.modelcontextprotocol/events` (see below). |
@@ -39,7 +39,7 @@ for clients that declare it on each request. There is one event, `channel.messag
   end. `maxAgeMs` moves a start up to the first message no older than that and reports `truncated`.
 - A stream sends `notifications/events/active`, then one `notifications/events/event` per message, each with
   the cursor just past it, and a heartbeat after each quiet spell. Before each delivery it checks that the
-  token is still valid and the subscriber can still read the channel, and ends with
+  approval still stands and the subscriber can still read the channel, and ends with
   `notifications/events/terminated` when either stops being true.
 - Subscribing to a channel that doesn't exist and to an unlisted one the subscriber can't read get the same
   `NotFound`. A listed one they can't read is `Forbidden`, with what to do about it.
@@ -65,9 +65,16 @@ sequenceDiagram
 
 - The approval form carries the pending request and the person GitHub vouched for, signed with
   `SECRET_KEY`, so it can't be submitted as anyone else. The pending request itself runs out.
+- Approving a client stores an approval, the `oauth_approvals` table: one client acting as one identity. Every
+  code and token belongs to one, and none works once it is withdrawn. Revoking either token withdraws it. It
+  runs out when its last refresh token does.
+- `Approvals.acting` is the one answer to who the current connection acts as. The tools and the events methods
+  ask it on each request, and an open stream asks it again before every page. Withdrawing an approval wakes
+  the streams of its identity, so one that has lost its approval ends then.
 - Codes and tokens are stored only as SHA-256 hashes. An access token lasts an hour and a refresh
-  token thirty days; refreshing spends the refresh token and issues a new pair, against the same
-  identity.
+  token thirty days; refreshing spends the refresh token and issues a new pair under the same approval.
+- Answering the approval page is one transaction: it uses up the pending request, registers the agent if a
+  new one was named, and stores the approval and its code.
 - Tokens are issued for the `/mcp` resource and checked against it (RFC 8707).
 - The desk only asks GitHub who signed in; it requests no GitHub scopes.
 

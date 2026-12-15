@@ -35,7 +35,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from frontdesk.identity import Identity
-from frontdesk.store import Refused
+from frontdesk.store import Refused, wake
 from frontdesk.telemetry import tracer
 
 log = logging.getLogger(__name__)
@@ -53,12 +53,6 @@ def _hash(token: str) -> str:
 
 def _later(lifetime: timedelta) -> datetime:
     return datetime.now(UTC) + lifetime
-
-
-async def approved(db: asyncpg.Connection) -> Identity | None:
-    """The listed identity the current request's token was approved for."""
-    token = get_access_token()
-    return await Identity.get(db, UUID(token.subject)) if token and token.subject else None
 
 
 class GitHub(Protocol):
@@ -106,7 +100,8 @@ async def _call(http: httpx2.AsyncClient, method: str, url: str, **request) -> d
 
 
 class Approvals:
-    """The OAuth authorization server MCP clients use (the SDK's OAuthAuthorizationServerProvider)."""
+    """The OAuth authorization server MCP clients use (the SDK's OAuthAuthorizationServerProvider). An approval lets
+    one client act as one identity until it is withdrawn or runs out, and every code and token belongs to one."""
 
     def __init__(self, pool: asyncpg.Pool, base_url: str, resource: str):
         self.pool, self.base_url, self.resource = pool, base_url, resource
@@ -133,17 +128,31 @@ class Approvals:
             return None
         return await self.get_client(row["client_id"]), AuthorizationParams.model_validate_json(row["params"])
 
-    async def approve(self, request: str, identity: Identity) -> str:
+    async def acting(self, db: asyncpg.Connection) -> Identity:
+        """Who the current request's client acts as, as its approval stands right now."""
+        token = get_access_token()
+        live = await self._live(db, token.token, "access") if token else None
+        identity = await Identity.get(db, live["identity"]) if live else None
+        if identity is None:
+            raise Refused("this connection doesn't act as anyone listed: sign in again")
+        return identity
+
+    async def take(self, db: asyncpg.Connection, request: str) -> asyncpg.Record | None:
+        """The pending request and the client that made it, used up: it can be answered once."""
+        return await db.fetchrow(
+            "DELETE FROM oauth_requests r USING oauth_clients c WHERE r.id = $1 AND r.expires_at > now() "
+            "AND c.client_id = r.client_id RETURNING r.client_id, r.params, c.info", request)
+
+    async def approve(self, db: asyncpg.Connection, taken: asyncpg.Record, identity: Identity) -> str:
         """Let the client act as ``identity``. Returns where to send the person's browser back to the client."""
-        row = await self.pool.fetchrow("DELETE FROM oauth_requests WHERE id = $1 AND expires_at > now() "
-                                       "RETURNING client_id, params", request)
-        if row is None:
-            raise Refused("that approval has expired: start again from your MCP client")
-        params = AuthorizationParams.model_validate_json(row["params"])
+        params = AuthorizationParams.model_validate_json(taken["params"])
         code = secrets.token_urlsafe(32)
-        await self.pool.execute(
-            "INSERT INTO oauth_codes (hash, client_id, identity, params, expires_at) VALUES ($1, $2, $3, $4, $5)",
-            _hash(code), row["client_id"], identity.id, row["params"], _later(CODE_LIFETIME))
+        async with db.transaction():
+            approval = await db.fetchval(
+                "INSERT INTO oauth_approvals (client_id, identity) VALUES ($1, $2) RETURNING id",
+                taken["client_id"], identity.id)
+            await db.execute("INSERT INTO oauth_codes (hash, approval, params, expires_at) VALUES ($1, $2, $3, $4)",
+                             _hash(code), approval, taken["params"], _later(CODE_LIFETIME))
         return construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
 
     async def deny(self, request: str) -> str | None:
@@ -156,8 +165,9 @@ class Approvals:
     async def load_authorization_code(self, client: OAuthClientInformationFull,
                                       authorization_code: str) -> AuthorizationCode | None:
         row = await self.pool.fetchrow(
-            "SELECT identity, params, expires_at FROM oauth_codes WHERE hash = $1 AND client_id = $2 "
-            "AND expires_at > now()", _hash(authorization_code), client.client_id)
+            "SELECT a.identity, c.params, c.expires_at FROM oauth_codes c JOIN oauth_approvals a ON a.id = c.approval "
+            "WHERE c.hash = $1 AND a.client_id = $2 AND a.withdrawn_at IS NULL AND c.expires_at > now()",
+            _hash(authorization_code), client.client_id)
         if row is None:
             return None
         params = AuthorizationParams.model_validate_json(row["params"])
@@ -169,14 +179,15 @@ class Approvals:
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull,
                                           authorization_code: AuthorizationCode) -> OAuthToken:
-        identity = await self.pool.fetchval("DELETE FROM oauth_codes WHERE hash = $1 RETURNING identity",
-                                            _hash(authorization_code.code))
-        if identity is None:
-            raise TokenError("invalid_grant", "that code has already been used")
-        return await self._issue(client.client_id, identity, authorization_code.scopes, authorization_code.resource)
+        async with self.pool.acquire() as db, db.transaction():
+            approval = await db.fetchval("DELETE FROM oauth_codes WHERE hash = $1 RETURNING approval",
+                                         _hash(authorization_code.code))
+            if approval is None:
+                raise TokenError("invalid_grant", "that code has already been used")
+            return await self._issue(db, approval, authorization_code.scopes, authorization_code.resource)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
-        row = await self._token(refresh_token, "refresh")
+        row = await self._live(self.pool, refresh_token, "refresh")
         if row is None or row["client_id"] != client.client_id:
             return None
         return RefreshToken(token=refresh_token, client_id=row["client_id"], scopes=list(row["scopes"]),
@@ -185,15 +196,15 @@ class Approvals:
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
-        identity = await self.pool.fetchval(
-            "UPDATE oauth_tokens SET revoked = true WHERE hash = $1 AND NOT revoked RETURNING identity",
-            _hash(refresh_token.token))
-        if identity is None:
-            raise TokenError("invalid_grant", "that refresh token has already been used")
-        return await self._issue(client.client_id, identity, scopes or refresh_token.scopes, refresh_token.resource)
+        async with self.pool.acquire() as db, db.transaction():
+            approval = await db.fetchval("DELETE FROM oauth_tokens WHERE hash = $1 RETURNING approval",
+                                         _hash(refresh_token.token))
+            if approval is None:
+                raise TokenError("invalid_grant", "that refresh token has already been used")
+            return await self._issue(db, approval, scopes or refresh_token.scopes, refresh_token.resource)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        row = await self._token(token, "access")
+        row = await self._live(self.pool, token, "access")
         if row is None:
             return None
         return AccessToken(token=token, client_id=row["client_id"], scopes=list(row["scopes"]),
@@ -201,21 +212,30 @@ class Approvals:
                            subject=str(row["identity"]))
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        await self.pool.execute("UPDATE oauth_tokens SET revoked = true WHERE hash = $1", _hash(token.token))
+        """Withdraw the approval the token belongs to, and with it every other token given under it."""
+        async with self.pool.acquire() as db, db.transaction():
+            identity = await db.fetchval(
+                "UPDATE oauth_approvals SET withdrawn_at = now() WHERE withdrawn_at IS NULL "
+                "AND id = (SELECT approval FROM oauth_tokens WHERE hash = $1) RETURNING identity", _hash(token.token))
+            if identity is not None:
+                await wake(db, str(identity))
 
-    async def _token(self, token: str, kind: str) -> asyncpg.Record | None:
-        return await self.pool.fetchrow(
-            "SELECT t.* FROM oauth_tokens t JOIN identities i ON i.id = t.identity AND i.left_at IS NULL "
-            "WHERE t.hash = $1 AND t.kind = $2 AND NOT t.revoked AND t.expires_at > now()", _hash(token), kind)
+    async def _live(self, db: asyncpg.Connection | asyncpg.Pool, token: str, kind: str) -> asyncpg.Record | None:
+        """The token and who it acts as, while it hasn't run out, its approval stands and the identity is listed."""
+        return await db.fetchrow(
+            "SELECT t.scopes, t.resource, t.expires_at, a.client_id, a.identity FROM oauth_tokens t "
+            "JOIN oauth_approvals a ON a.id = t.approval AND a.withdrawn_at IS NULL "
+            "JOIN identities i ON i.id = a.identity AND i.left_at IS NULL "
+            "WHERE t.hash = $1 AND t.kind = $2 AND t.expires_at > now()", _hash(token), kind)
 
-    async def _issue(self, client_id: str, identity: UUID, scopes: list[str], resource: str | None) -> OAuthToken:
+    async def _issue(self, db: asyncpg.Connection, approval: UUID, scopes: list[str],
+                     resource: str | None) -> OAuthToken:
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        await self.pool.executemany(
-            "INSERT INTO oauth_tokens (hash, kind, client_id, identity, scopes, resource, expires_at) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            [(_hash(access), "access", client_id, identity, scopes, resource or self.resource, _later(ACCESS_LIFETIME)),
-             (_hash(refresh), "refresh", client_id, identity, scopes, resource or self.resource,
-              _later(REFRESH_LIFETIME))])
+        await db.executemany(
+            "INSERT INTO oauth_tokens (hash, kind, approval, scopes, resource, expires_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            [(_hash(access), "access", approval, scopes, resource or self.resource, _later(ACCESS_LIFETIME)),
+             (_hash(refresh), "refresh", approval, scopes, resource or self.resource, _later(REFRESH_LIFETIME))])
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=int(ACCESS_LIFETIME.total_seconds()),
                           scope=" ".join(scopes), refresh_token=refresh)
 
@@ -291,32 +311,35 @@ that runs it, never to the model, and never appears on this page.</p>
         if form.get("decision") != "approve":
             back = await self.approvals.deny(pending)
             return RedirectResponse(back, status_code=302) if back else _failed("nothing was approved")
-        found = await self.approvals.request(pending)
-        if found is None:
-            return _failed("that approval has expired: start again from your MCP client")
         async with self.approvals.pool.acquire() as db:
             person = await Identity.get(db, UUID(person_id))
             if person is None:
                 return _failed("you are no longer listed")
-            choice = str(form.get("as", ""))
             try:
-                if choice == "self":
-                    acting = person
-                elif choice.startswith("agent:"):
-                    acting = next((a for a in await person.agents(db) if str(a.id) == choice[6:]), None)
-                    if acting is None:
-                        raise Refused("you don't answer for that agent")
-                elif choice == "new":
-                    acting = await person.register_agent(db, str(form.get("new_name", "")))
-                else:
-                    raise Refused("choose who the client acts as")
+                # One transaction: a new agent is registered only if the approval goes through, and a choice that is
+                # refused leaves the request to be answered again.
+                async with db.transaction():
+                    taken = await self.approvals.take(db, pending)
+                    if taken is None:
+                        return _failed("that approval has expired: start again from your MCP client")
+                    acting = await self._chosen(db, person, str(form.get("as", "")), str(form.get("new_name", "")))
+                    back = await self.approvals.approve(db, taken, acting)
             except Refused as refusal:
-                return self._approval_page(pending, found[0], person, await person.agents(db), str(refusal))
-        try:
-            back = await self.approvals.approve(pending, acting)
-        except Refused as refusal:
-            return _failed(str(refusal))
+                client = OAuthClientInformationFull.model_validate_json(taken["info"])
+                return self._approval_page(pending, client, person, await person.agents(db), str(refusal))
         return RedirectResponse(back, status_code=302)
+
+    async def _chosen(self, db: asyncpg.Connection, person: Identity, choice: str, new_name: str) -> Identity:
+        """Who the person chose for the client to act as. Choosing a new agent registers it."""
+        if choice == "self":
+            return person
+        if choice == "new":
+            return await person.register_agent(db, new_name)
+        for agent in await person.agents(db):
+            if choice == f"agent:{agent.id}":
+                return agent
+        raise Refused("you don't answer for that agent" if choice.startswith("agent:")
+                      else "choose who the client acts as")
 
 
 def _failed(reason: str) -> Response:

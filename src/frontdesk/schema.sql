@@ -107,11 +107,20 @@ CREATE TABLE IF NOT EXISTS oauth_requests (
     expires_at timestamptz NOT NULL
 );
 
--- Codes and tokens are kept only as hashes.
-CREATE TABLE IF NOT EXISTS oauth_codes (
-    hash text PRIMARY KEY,
+-- A client acting as an identity, from a person's approval until it is withdrawn. Every code and token belongs to
+-- one, and none works once it is withdrawn.
+CREATE TABLE IF NOT EXISTS oauth_approvals (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     client_id text NOT NULL REFERENCES oauth_clients (client_id),
     identity uuid NOT NULL REFERENCES identities (id),
+    approved_at timestamptz NOT NULL DEFAULT now(),
+    withdrawn_at timestamptz
+);
+
+-- Codes and tokens are kept only as hashes, and a code or refresh token is deleted when it is used.
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    hash text PRIMARY KEY,
+    approval uuid NOT NULL REFERENCES oauth_approvals (id),
     params jsonb NOT NULL,
     expires_at timestamptz NOT NULL
 );
@@ -119,10 +128,32 @@ CREATE TABLE IF NOT EXISTS oauth_codes (
 CREATE TABLE IF NOT EXISTS oauth_tokens (
     hash text PRIMARY KEY,
     kind text NOT NULL CHECK (kind IN ('access', 'refresh')),
-    client_id text NOT NULL REFERENCES oauth_clients (client_id),
-    identity uuid NOT NULL REFERENCES identities (id),
+    approval uuid NOT NULL REFERENCES oauth_approvals (id),
     scopes text[] NOT NULL,
     resource text,
-    expires_at timestamptz NOT NULL,
-    revoked boolean NOT NULL DEFAULT false
+    expires_at timestamptz NOT NULL
 );
+
+-- Tokens issued before approvals were kept get one approval for each client and identity, withdrawn if the client
+-- had revoked its latest access token. Their old columns stay, no longer required, because the server being
+-- replaced still reads them until this one takes over.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+               AND table_name = 'oauth_tokens' AND column_name = 'approval') THEN
+        RETURN;
+    END IF;
+    INSERT INTO oauth_approvals (client_id, identity, withdrawn_at)
+        SELECT client_id, identity, CASE WHEN
+            (array_agg(revoked ORDER BY expires_at DESC) FILTER (WHERE kind = 'access'))[1] THEN now() END
+        FROM oauth_tokens GROUP BY client_id, identity;
+    DELETE FROM oauth_tokens WHERE revoked;
+    ALTER TABLE oauth_tokens ADD COLUMN approval uuid REFERENCES oauth_approvals (id);
+    UPDATE oauth_tokens t SET approval = a.id FROM oauth_approvals a
+        WHERE a.client_id = t.client_id AND a.identity = t.identity;
+    ALTER TABLE oauth_tokens ALTER COLUMN approval SET NOT NULL,
+        ALTER COLUMN client_id DROP NOT NULL, ALTER COLUMN identity DROP NOT NULL;
+    DELETE FROM oauth_codes;
+    ALTER TABLE oauth_codes ADD COLUMN approval uuid NOT NULL REFERENCES oauth_approvals (id),
+        ALTER COLUMN client_id DROP NOT NULL, ALTER COLUMN identity DROP NOT NULL;
+END $$;

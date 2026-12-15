@@ -209,17 +209,17 @@ async def test_a_stream_ends_once_its_subscriber_can_no_longer_read_the_channel(
     assert ended["params"]["error"]["code"] == NOT_FOUND
 
 
-async def test_a_stream_ends_once_its_approval_is_withdrawn(desk, db):
-    token, _ash, [wren], channel = await setup(desk, db, "wren")
+async def test_a_stream_ends_at_once_when_its_approval_is_withdrawn(desk, db):
+    token, _ash, _others, channel = await setup(desk, db, "wren")
 
     async with stream(desk, token, channel.id) as next_frame:
         await next_frame()
         await desk.http.post("/revoke", data={"token": token, "client_id": desk.client["client_id"],
                                               "client_secret": ""})
-        await post(db, wren, channel.id, "after the approval was withdrawn")
         ended = await next_change(next_frame)
 
     assert ended["method"] == "notifications/events/terminated"
+    assert ended["params"]["error"]["code"] == FORBIDDEN
 
 
 async def test_the_events_extension_lists_its_event_and_needs_the_client_to_opt_in(desk, db):

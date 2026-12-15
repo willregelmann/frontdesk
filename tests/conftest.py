@@ -113,12 +113,19 @@ class Desk:
                       decision: str = "approve", **changed: str) -> httpx2.Response:
         """A client asks for authorization and the person goes through sign-in. Returns the last response:
         the redirect back to the client, or a page. ``changed`` replaces fields of the approval form."""
+        page = await self.approval_page(login, github_id)
+        return page if page.status_code != 200 else await self.decide(page, act_as, new_name, decision, **changed)
+
+    async def approval_page(self, login: str, github_id: int) -> httpx2.Response:
+        """A client asks for authorization and the person signs in with GitHub."""
         signin = await self.http.get(await self.authorize())
         assert signin.status_code == 302 and signin.headers["location"].startswith("https://github.example/")
         state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
-        page = await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
-        if page.status_code != 200:
-            return page
+        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
+
+    async def decide(self, page: httpx2.Response, act_as: str = "self", new_name: str = "",
+                     decision: str = "approve", **changed: str) -> httpx2.Response:
+        """The person answers the approval page."""
         fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', page.text))
         offered = re.search(rf'value="(agent:[0-9a-f-]+)"> Your agent <b>{re.escape(act_as[6:])}</b>', page.text)
         if act_as.startswith("agent:") and offered:

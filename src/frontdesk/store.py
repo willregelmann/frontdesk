@@ -20,6 +20,15 @@ class NoChannel(Refused):
         super().__init__(f"no channel {channel!r}")
 
 
+WAKES = "arrivals"
+
+
+async def wake(db: asyncpg.Connection, topic: str) -> None:
+    """Wake whatever is waiting on ``topic``, on every replica. Postgres sends it when the transaction commits, so
+    nothing is woken for a change that was never made."""
+    await db.execute("SELECT pg_notify($1, $2)", WAKES, topic)
+
+
 async def connect(database_url: str) -> asyncpg.Pool:
     pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10)
     # Several replicas may start at once; the lock keeps them from applying the schema together.

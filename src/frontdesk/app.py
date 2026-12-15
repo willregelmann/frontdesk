@@ -59,7 +59,7 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
     server = MCPServer("frontdesk", instructions=tools.INSTRUCTIONS, auth_server_provider=approvals, auth=auth,
                        extensions=[Events(pool, arrivals, approvals)], middleware=[telemetry.Refusals()],
                        lifespan=arrivals.running)
-    tools.register(server, pool)
+    tools.register(server, pool, approvals)
     pages = Pages(approvals, github, secret_key)
     server.custom_route("/signin", ["GET"])(pages.start)
     server.custom_route("/signin/github", ["GET"])(pages.github_returned)

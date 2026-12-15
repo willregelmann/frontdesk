@@ -12,7 +12,6 @@ from datetime import timedelta
 from typing import Any
 
 import asyncpg
-from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.extension import Extension, MethodBinding
 from mcp.server.mcpserver import require_client_extension
 from mcp.shared.exceptions import MCPError
@@ -26,7 +25,7 @@ from frontdesk.deliver import Arrivals, follow, pending, start
 from frontdesk.identity import Identity
 from frontdesk.message import Message
 from frontdesk.read import MOST
-from frontdesk.signin import Approvals, approved
+from frontdesk.signin import Approvals
 from frontdesk.store import NoChannel, Refused
 from frontdesk.tools import view
 
@@ -124,10 +123,10 @@ class Events(Extension):
         channel = params.arguments.get("channel")
         if not isinstance(channel, str) or set(params.arguments) != {"channel"}:
             raise MCPError(INVALID_PARAMS, "arguments are {\"channel\": \"<channel id>\"}")
-        me = await approved(db)
-        if me is None:
-            raise MCPError(FORBIDDEN, "this connection doesn't act as anyone listed: sign in again")
-        return me, channel
+        try:
+            return await self.approvals.acting(db), channel
+        except Refused as refusal:
+            raise _unreadable(refusal) from refusal
 
     async def _start(self, db: asyncpg.Connection, me: Identity, channel: str, params: SubscriptionParams):
         if params.cursor is not None and not params.cursor.isdigit():
@@ -155,7 +154,6 @@ class Events(Extension):
         async with self.pool.acquire() as db:
             me, channel = await self._subscriber(ctx, db, params)
             begin = await self._start(db, me, channel, params)
-        token = get_access_token()
 
         async def notify(method: str, body: dict[str, Any]) -> None:
             await ctx.session.send_notification(_Notification(method=method, params={**body, "_meta": meta}),
@@ -164,24 +162,20 @@ class Events(Extension):
         await notify("notifications/events/active",
                      {"cursor": str(begin.at), "truncated": begin.gap, "heartbeatMs": heartbeat_ms})
         try:
-            async for page in follow(self.pool, self.arrivals, me, channel, begin.at, heartbeat_ms / 1000):
-                if await self.approvals.load_access_token(token.token) is None:
-                    log.info("event stream for %s ended: its approval was withdrawn or ran out", channel)
-                    await notify("notifications/events/terminated", {"error": {
-                        "code": FORBIDDEN, "message": "this connection's approval was withdrawn or ran out"}})
-                    break
+            async for page in follow(self.pool, self.arrivals, me, self.approvals.acting, channel, begin.at,
+                                     heartbeat_ms / 1000):
                 for message in page.messages:
                     await notify("notifications/events/event", {**_occurrence(message), "cursor": str(message.seq + 1)})
                 if not page.messages:
                     await notify("notifications/events/heartbeat", {"cursor": str(page.next)})
         except Refused as refusal:
-            log.info("event stream for %s ended: its subscriber can no longer read the channel", channel)
+            log.info("event stream for %s ended: %s", channel, refusal)
             await notify("notifications/events/terminated", {"error": _unreadable(refusal).error.model_dump()})
         return {"resultType": "complete", "_meta": meta}
 
 
 def _unreadable(refusal: Refused) -> MCPError:
-    """A channel the subscriber may not know of is not found. One they know of but can't read is forbidden."""
+    """A channel the subscriber may not know of is not found. Anything else they may not have is forbidden."""
     if isinstance(refusal, NoChannel):
         return MCPError(NOT_FOUND, str(refusal), {"kind": "channel"})
     return MCPError(FORBIDDEN, str(refusal))

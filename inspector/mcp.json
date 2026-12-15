@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "frontdesk-railway": {
+      "type": "streamable-http",
+      "url": "https://frontdesk-production-05c623d0.up.railway.app/mcp",
+      "protocolEra": "modern"
+    }
+  }
+}

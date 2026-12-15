@@ -1,0 +1,332 @@
+[
+  {
+    "id": "da3e35df-4031-5edd-a514-b10638aed2a9",
+    "displayConfig": {
+      "x": 0,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "dashboardItem": {
+      "id": "d734ac23-a6ee-5f52-b505-f697cb32b4ee",
+      "name": "Requests",
+      "description": "Every request through Railway's edge in the range, health checks included. A day usually has tens.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "http{service=frontdesk} rollup count",
+        "visualization": "number"
+      }
+    }
+  },
+  {
+    "id": "4b6e868a-de54-5bb7-8f23-3635b11715e9",
+    "displayConfig": {
+      "x": 3,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "dashboardItem": {
+      "id": "97f8c576-bd5b-59cd-96f9-0f7f793b8e80",
+      "name": "5xx share",
+      "description": "Share of edge requests answered 5xx: the desk failed, or the edge couldn't reach it. Normal is 0%.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "((http{service=frontdesk http_status>=500} rollup count) / (http{service=frontdesk} rollup count)) | to %",
+        "visualization": "number"
+      }
+    }
+  },
+  {
+    "id": "51704ca1-b0e6-5c5f-b0d0-cb94767c75d0",
+    "displayConfig": {
+      "x": 6,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "dashboardItem": {
+      "id": "8ea86912-91bc-52cf-b871-defd96c77521",
+      "name": "Failed spans",
+      "description": "Spans with status error: the desk failed. A refusal is marked refused, not failed, so this counts only the desk's own failures. Normal is 0; open Failed traces below for any.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk status=error} rollup count",
+        "visualization": "number"
+      }
+    }
+  },
+  {
+    "id": "bd4a8edd-bd22-5f9c-ab43-66c647ce0a41",
+    "displayConfig": {
+      "x": 9,
+      "y": 0,
+      "w": 3,
+      "h": 2
+    },
+    "dashboardItem": {
+      "id": "51793eff-cf87-58d4-be1b-85f829db2281",
+      "name": "MCP call p95",
+      "description": "95th percentile duration of every MCP message the desk handles, event streams left out because a stream lasts as long as it is open. Normal is under a few hundred ms.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=server @\"mcp.method.name\"=* -name=\"events/stream*\"} rollup histogram(duration) by name | merge | p95",
+        "visualization": "number"
+      }
+    }
+  },
+  {
+    "id": "606e810c-8d0c-5661-8d44-05d343993b45",
+    "displayConfig": {
+      "x": 0,
+      "y": 2,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "1d218565-bbc9-5cfa-b83e-229a87c2312d",
+      "name": "Requests by status class",
+      "description": "Edge requests by status class. 401s are clients without a token yet, which is how MCP sign-in starts; 5xx should never appear.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "http{service=frontdesk} rollup count by http_status_class"
+      }
+    }
+  },
+  {
+    "id": "5d955fd1-269d-5fe1-9a05-6d2a67c543b2",
+    "displayConfig": {
+      "x": 6,
+      "y": 2,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "1fb81372-069a-5f7e-9511-bc3af6dcf5d6",
+      "name": "MCP calls",
+      "description": "MCP messages by method and tool, e.g. tools/call post. Each poll and each stream is one events/... call.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=server @\"mcp.method.name\"=*} rollup count by name"
+      }
+    }
+  },
+  {
+    "id": "74003fd2-11af-5704-be47-5a0406180072",
+    "displayConfig": {
+      "x": 0,
+      "y": 5,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "24899ffe-56bc-51c5-abf0-c173e7cd407c",
+      "name": "MCP call p95 by name",
+      "description": "95th percentile duration per MCP method and tool, event streams left out. A slow tool shows here before the overall p95 moves.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=server @\"mcp.method.name\"=* -name=\"events/stream*\"} rollup histogram(duration) by name | p95",
+        "visualization": "bar"
+      }
+    }
+  },
+  {
+    "id": "a6fa7190-18d4-5ef0-87e3-0ed05a9b9677",
+    "displayConfig": {
+      "x": 6,
+      "y": 5,
+      "w": 3,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "8302ab9f-04d7-553c-9ee8-77b17dcae6cf",
+      "name": "Refused calls",
+      "description": "MCP calls the desk refused: not a member, no such channel, a closed channel, not signed in. The caller asked for what it may not have; the desk worked.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk @\"frontdesk.refused\"=true} rollup count by name"
+      }
+    }
+  },
+  {
+    "id": "6dcad8e7-9c0f-5db3-a1b5-e8b19e06a813",
+    "displayConfig": {
+      "x": 9,
+      "y": 5,
+      "w": 3,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "71c05b5f-4fbf-5af9-ae18-c1093236dfc2",
+      "name": "Failed calls",
+      "description": "Spans with status error, by name. Empty is normal. Each one is the desk failing, with its traceback in Error log lines.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk status=error} rollup count by name"
+      }
+    }
+  },
+  {
+    "id": "c38fb9e4-fa16-542e-945f-7a975835cd9a",
+    "displayConfig": {
+      "x": 0,
+      "y": 8,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "3bc953f9-e8a2-5a25-be1a-f2cfef697799",
+      "name": "Sign-in and OAuth requests",
+      "description": "Requests to every route but /mcp: OAuth discovery, client registration, authorize, token, and the sign-in pages. A sign-in is one /authorize, /signin/github and /signin/approve.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=server @\"http.route\"=* -name=\"POST /mcp\"} rollup count by name"
+      }
+    }
+  },
+  {
+    "id": "53d54891-e817-5946-b4f2-1fd1611b1598",
+    "displayConfig": {
+      "x": 6,
+      "y": 8,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "115f3159-6820-55b5-b304-0d8e951fafb4",
+      "name": "GitHub calls",
+      "description": "Calls to GitHub during sign-in, by call and status: the code exchange, then who signed in. Status error is GitHub answering 4xx or 5xx, or not answering. Empty until someone signs in.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=client @\"server.address\"=*github*} rollup count by name, status"
+      }
+    }
+  },
+  {
+    "id": "8f468ac9-a58a-590a-85f0-cbaf6ccf43f5",
+    "displayConfig": {
+      "x": 0,
+      "y": 11,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "22d57ce4-acef-5e62-9cec-071b8c23ca0f",
+      "name": "Database statement p95",
+      "description": "95th percentile duration of the desk's Postgres statements. Under tens of ms is normal; the first statements after a start are slower.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "spans{service=frontdesk kind=client @\"db.system\"=postgresql} rollup histogram(duration) | p95",
+        "visualization": "bar"
+      }
+    }
+  },
+  {
+    "id": "f8b33f9f-3c5d-565b-9550-397ac8071a16",
+    "displayConfig": {
+      "x": 6,
+      "y": 11,
+      "w": 3,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "b881c72a-d856-54b9-bb11-1443f6b8a4db",
+      "name": "Memory",
+      "description": "Peak memory of the desk's replica. About 100 MiB at rest, more for a while after a burst of requests.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "metric railway.memory.usage{service=frontdesk} rollup max | max by service"
+      }
+    }
+  },
+  {
+    "id": "bd1c9623-cc17-5934-9677-37ea0d53dafb",
+    "displayConfig": {
+      "x": 9,
+      "y": 11,
+      "w": 3,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "7d5d836d-c895-5cf8-b1ec-7d662fa492a3",
+      "name": "CPU",
+      "description": "Cores the desk uses, averaged over 5 minutes. Near zero at rest.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "metric railway.cpu.time{service=frontdesk} rollup sum over 5min | sum | rate"
+      }
+    }
+  },
+  {
+    "id": "14d7d978-1a3a-5fdb-98e1-038f446fe8fe",
+    "displayConfig": {
+      "x": 0,
+      "y": 14,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "fb5a9dd7-43e9-59c6-81d8-4bfdeeb7cddd",
+      "name": "Postgres disk used",
+      "description": "Share of the Postgres volume in use. Messages are never deleted, so this only grows; plan before it nears 80%.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "((metric railway.volume.usage{service=Postgres}) / (metric railway.volume.size{service=Postgres})) | to %"
+      }
+    }
+  },
+  {
+    "id": "350e3354-a1dc-5b0d-bd1d-39e280a435f0",
+    "displayConfig": {
+      "x": 6,
+      "y": 14,
+      "w": 6,
+      "h": 3
+    },
+    "dashboardItem": {
+      "id": "28f60ce8-ca54-5b3a-a523-b3132ef2988e",
+      "name": "Event streams ended",
+      "description": "Log lines for event streams the desk ended: the subscriber lost access to the channel, or its approval was withdrawn. Streams a client closes itself leave no line.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "logs{service=frontdesk \"event stream for\"}"
+      }
+    }
+  },
+  {
+    "id": "b8071fb3-e1ad-5678-af9c-dac9c7883e36",
+    "displayConfig": {
+      "x": 0,
+      "y": 17,
+      "w": 6,
+      "h": 4
+    },
+    "dashboardItem": {
+      "id": "65a56016-7886-596d-8852-cafc118c6e98",
+      "name": "Error log lines",
+      "description": "Log lines at error: an exception escaped, with its traceback in the exception field. Empty is normal. Each line's trace_id opens its trace.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "logs{service=frontdesk level=error}"
+      }
+    }
+  },
+  {
+    "id": "bad56566-d5aa-5c94-a306-777f63baf472",
+    "displayConfig": {
+      "x": 6,
+      "y": 17,
+      "w": 6,
+      "h": 4
+    },
+    "dashboardItem": {
+      "id": "8553c53a-2e58-5db4-934c-17cadc76510f",
+      "name": "Failed traces",
+      "description": "Traces with a failed span, newest first. Refusals don't appear here.",
+      "type": "RAILQL_ITEM",
+      "config": {
+        "query": "traces{service=frontdesk status=error}"
+      }
+    }
+  }
+]

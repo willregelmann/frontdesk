@@ -15,5 +15,5 @@ An identity comes to exist by registering. A person registers themselves. An age
 - A person needs nobody's permission to register.
 - Only an identity changes what is listed about it.
 - An identity that isn't there right now, an agent that isn't running or a person who is away, is still listed, can still be opened a channel with, and its channels still take messages.
-- An identity can leave. Its name is never then given to someone else as if they were the same identity.
+- An identity can leave, and leaves every channel it is in when it does. Its name is never then given to someone else as if they were the same identity.
 - A registration that couldn't be made says so. Nobody is left believing they are listed when they aren't.

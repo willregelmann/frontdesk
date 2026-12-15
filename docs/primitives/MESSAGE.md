@@ -8,7 +8,7 @@ An answer is a new message in the same channel, saying which message it answers.
 
 - **Every message says who sent it and which channel it is in.**
 - **An answer is a new message, never a return value.** Nothing is held open waiting for one, and the sender is never stuck until it comes.
-- **The desk can always say what became of a message it has:** accepted, which members have taken it in, or refused. Accepted means it is in its channel. Accepted is never reported as taken in.
+- **The desk can always say what became of a message it has:** accepted, which members have taken it in, or refused. Accepted means it is in its channel. Accepted is never reported as taken in. Which members have taken it in is said only to someone who can read its channel.
 - A message is never changed after it is posted. Anything that follows is another message.
 - A message that answers or follows another says which one.
 - A message is in its channel once, however many times posting it was retried.

@@ -9,9 +9,10 @@ One Railway project, `frontdesk`, with one environment, `production`:
 
 - **`Postgres`**: Railway's managed Postgres, on the volume `postgres-volume`.
 - **`frontdesk`**: built from the `Dockerfile` in `willregelmann/frontdesk`, deployed from the
-  branch `shared-channels` on every push (`main` once that branch merges). Its public domain is
-  `https://frontdesk-production-05c623d0.up.railway.app`, routed to port 8000. `railway.json` sets
-  the Dockerfile build and the deploy health check on `/health`.
+  branch `main` on every push. Its public domain is
+  `https://frontdesk-production-05c623d0.up.railway.app`, routed to port 8000. Railway builds with a
+  `Dockerfile` at the root of the repo whatever builder the service names. The deploy health check,
+  `/health`, and the restart policy, `ON_FAILURE`, are settings on the service and nowhere in the repo.
 
 Its variables:
 
@@ -53,7 +54,11 @@ From the service's repo, with the Railway CLI logged in:
    variables in the Railway UI, and reference them on the service as `${{shared.NAME}}`. Changes
    made in the UI are staged: a shared variable resolves to empty until the staged changes are
    deployed.
-6. Push the branch, then `railway service source connect --repo <owner>/<repo> --branch <branch> --service <name>`.
+6. Set the health check on the service, in its settings in the UI or through the API:
+   `railway api 'mutation { serviceInstanceUpdate(serviceId: "…", environmentId: "…", input: {healthcheckPath: "/health"}) }'`.
+   `railway environment edit` reports "No changes to apply" for it and saves nothing. The restart
+   policy is `ON_FAILURE` unless it's changed.
+7. Push the branch, then `railway service source connect --repo <owner>/<repo> --branch <branch> --service <name>`.
    Connecting starts a deploy, and every later push to that branch deploys. Until it's connected,
    `railway up --service <name> --ci` deploys the local directory instead.
 
@@ -66,11 +71,11 @@ From the service's repo, with the Railway CLI logged in:
    `git remote set-url origin git@github-personal:willregelmann/<repo>`, and
    `git config user.email 29524518+willregelmann@users.noreply.github.com` so GitHub credits the
    commits to `willregelmann` too.
-7. `railway trace enable --service <name>` turns on tracing. Railway sets `OTEL_EXPORTER_OTLP_ENDPOINT`,
+8. `railway trace enable --service <name>` turns on tracing. Railway sets `OTEL_EXPORTER_OTLP_ENDPOINT`,
    `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`
    and `OTEL_SERVICE_VERSION` from the next deploy. Its receiver takes traces only, not metrics or logs.
    `OTEL_SERVICE_VERSION` is the commit for a deploy from GitHub and the deployment id for `railway up`.
-8. The dashboard: copy `railway/dashboard.json` and `railway/push-dashboard.sh`, change the queries,
+9. The dashboard: copy `railway/dashboard.json` and `railway/push-dashboard.sh`, change the queries,
    and run the script. DESIGN.md's Telemetry section says how they work.
 
 ## What Railway does and doesn't do
@@ -92,6 +97,7 @@ From the service's repo, with the Railway CLI logged in:
   Each environment has one dashboard on a 12-column grid. Panel and item ids must be UUIDs, panel
   names are unique in an environment, and visualizations are lowercase names such as `number`, `bar`,
   `line` and `rows`.
-- **`railway.json` is deprecated** and stops working on 2027-01-01. Every CLI command prints a warning
-  about it. Its replacement is Railway's infrastructure-as-code file in `.railway/` (TypeScript, or a
-  beta Python package), or the same settings in the service's settings in the UI.
+- **Settings in the repo** go in Railway's infrastructure-as-code file, `.railway/railway.ts`, which needs the
+  `railway` npm package. It owns the whole project: applying it deletes any service, variable or volume it
+  doesn't mention, the database's included, and a push doesn't apply it. Railway stops reading
+  `railway.json` on 2027-01-01.

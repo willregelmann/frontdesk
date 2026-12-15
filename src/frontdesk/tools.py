@@ -13,6 +13,7 @@ from typing import Any, Literal
 import asyncpg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict, Field
 
 from frontdesk.channel import Channel
 from frontdesk.find import find as find_
@@ -48,12 +49,28 @@ reads all of it, in the same order, from their own place.
 """
 
 
-def view(message: Message) -> dict[str, Any]:
+class Shown(BaseModel):
     """A message as every surface shows it."""
-    return {"n": message.seq, "id": str(message.id), "from": message.sender_name, "from_kind": message.sender_kind,
-            "text": message.text, "answers": message.answers_seq, "arrive": message.arrive,
-            "for": message.for_names, "posted": message.posted_at.isoformat(),
-            "sender_had_read_to": message.sender_place - 1}
+    model_config = ConfigDict(serialize_by_alias=True, validate_by_name=True)
+
+    n: int = Field(description="Its number in the channel")
+    id: str
+    channel: str
+    sender: str = Field(alias="from")
+    sender_kind: Literal["agent", "person"] = Field(alias="from_kind")
+    text: str
+    answers: int | None = Field(description="The number of the message it answers")
+    arrive: Literal["wake", "wait"]
+    for_members: list[str] = Field(alias="for", description="The members it is for, when it names any")
+    posted: str = Field(json_schema_extra={"format": "date-time"})
+    sender_had_read_to: int = Field(description="The last message its sender had read past when posting it")
+
+
+def view(message: Message) -> dict[str, Any]:
+    return Shown(n=message.seq, id=str(message.id), channel=message.channel, sender=message.sender_name,
+                 sender_kind=message.sender_kind, text=message.text, answers=message.answers_seq,
+                 arrive=message.arrive, for_members=message.for_names, posted=message.posted_at.isoformat(),
+                 sender_had_read_to=message.sender_place - 1).model_dump()
 
 
 def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> None:

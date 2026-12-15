@@ -19,7 +19,7 @@ import asyncpg
 
 from frontdesk.identity import Identity
 from frontdesk.message import Message
-from frontdesk.store import NoChannel, Refused, storable, wake
+from frontdesk.store import Closed, NoChannel, Refused, storable, wake
 
 
 class Standing(StrEnum):
@@ -100,7 +100,8 @@ class Channel:
     @classmethod
     @asynccontextmanager
     async def _changing(cls, db: asyncpg.Connection, who: Identity, id: str) -> AsyncIterator[Channel]:
-        """The channel as ``who`` stands to it, held so nothing about it changes until the change commits."""
+        """The channel as ``who`` stands to it, held so nothing about it changes until the change commits.
+        Whoever is waiting on the channel is then woken, to see it as it has become."""
         if not storable(id):
             raise NoChannel(id)
         async with db.transaction():
@@ -108,6 +109,7 @@ class Channel:
             # it waited, so standing has to be read by the next one.
             await db.execute("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE", id)
             yield await cls.seen_by(db, who, id)
+            await wake(db, id)
 
     @property
     def joinable(self) -> bool:
@@ -119,8 +121,8 @@ class Channel:
 
     def _turned_away(self) -> Refused:
         """What an outsider to a listed channel is told when they ask for what its members have."""
-        return Refused(f"channel {self.id} is closed" if self.closed
-                       else f"you aren't a member of {self.id}: it is listed, so join it first")
+        return Closed(self.id) if self.closed else Refused(
+            f"you aren't a member of {self.id}: it is listed, so join it first")
 
     def _refuse_unless_member(self, what: str) -> None:
         if self.standing is Standing.OUTSIDER:
@@ -134,7 +136,7 @@ class Channel:
 
     def _refuse_if_closed(self) -> None:
         if self.closed:
-            raise Refused(f"channel {self.id} is closed")
+            raise Closed(self.id)
 
     @classmethod
     async def invite(cls, db: asyncpg.Connection, by: Identity, id: str, who: Identity) -> None:
@@ -223,7 +225,6 @@ class Channel:
             message = await Message.add(db, id, channel.end, sender.id, text, answers=answers, arrive=arrive,
                                         for_members=[i.id for i in for_members], sender_place=channel.place)
             await db.execute("UPDATE channels SET last_seq = $2 WHERE id = $1", id, channel.end)
-            await wake(db, id)
             return message
 
     def within(self, pointer: int) -> int:

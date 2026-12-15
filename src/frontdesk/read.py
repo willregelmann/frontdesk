@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 
 import asyncpg
 
@@ -22,13 +22,21 @@ class Page:
     next: int
     more: bool
     closed: bool
+    skipped: bool = False   # messages from the pointer asked for up to ``start`` were left out
 
 
-async def fetch(db: asyncpg.Connection, reader: Identity, channel: str, start: int | None, limit: int) -> Page:
-    """Messages from ``start``, or from the end when it is None, moving nobody's place. Read and Deliver both
-    page through a channel with it, so their pointers are the same pointers."""
+async def fetch(db: asyncpg.Connection, reader: Identity, channel: str, start: int | None, *,
+                max_age: timedelta | None = None, limit: int = MOST) -> Page:
+    """Messages from ``start``, or from the end when it is None, moving nobody's place. ``max_age`` skips ahead to
+    the first message no older than that, and the page says so."""
     target = await Channel.readable(db, reader, channel)
-    return await _page(db, target, target.end if start is None else start, limit)
+    if start is None:
+        return await _page(db, target, target.end, limit)
+    if max_age is None:
+        return await _page(db, target, start, limit)
+    recent = await target.first_since(db, datetime.now(UTC) - max_age)
+    page = await _page(db, target, max(start, recent), limit)
+    return replace(page, skipped=page.start > target.within(start))
 
 
 async def _page(db: asyncpg.Connection, target: Channel, start: int, limit: int) -> Page:

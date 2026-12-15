@@ -12,7 +12,7 @@ from frontdesk.read import read
 
 VERSION = "2026-07-28"
 EVENTS = "io.modelcontextprotocol/events"
-NOT_FOUND, FORBIDDEN = -32023, -32024
+NOT_FOUND, FORBIDDEN, UNSUPPORTED, INVALID_PARAMS = -32023, -32024, -32026, -32602
 _ids = itertools.count(1)
 
 
@@ -196,13 +196,12 @@ async def test_a_waking_message_is_delivered_as_soon_as_it_can_be(desk, db):
     assert (event["data"]["text"], event["cursor"]) == ("now", "2")
 
 
-async def test_a_stream_ends_once_its_subscriber_can_no_longer_read_the_channel(desk, db):
-    token, ash, [wren], channel = await setup(desk, db, "wren")
+async def test_a_stream_ends_at_once_when_its_subscriber_can_no_longer_read_the_channel(desk, db):
+    token, ash, _others, channel = await setup(desk, db, "wren")
 
     async with stream(desk, token, channel.id) as next_frame:
         await next_frame()
         await Channel.leave(db, ash, channel.id)
-        await post(db, wren, channel.id, "after you left")
         ended = await next_change(next_frame)
 
     assert ended["method"] == "notifications/events/terminated"
@@ -230,3 +229,64 @@ async def test_the_events_extension_lists_its_event_and_needs_the_client_to_opt_
 
     assert [e["name"] for e in listed["result"]["events"]] == ["channel.message"]
     assert without["error"]["code"] == -32021
+
+
+async def test_a_subscriber_to_a_closed_channel_is_given_what_is_left_and_then_told_it_is_closed(desk, db):
+    token, _ash, [wren], channel = await setup(desk, db, "wren")
+    await post(db, wren, channel.id, "last words")
+    await Channel.close(db, wren, channel.id)
+
+    async with stream(desk, token, channel.id, "1") as next_frame:
+        left, ended = await next_event(next_frame), await next_change(next_frame)
+    last = await poll(desk, token, channel.id, "1")
+    after = await call(desk, token, "events/poll", {"name": "channel.message", "arguments": {"channel": channel.id},
+                                                    "cursor": last["cursor"]})
+
+    assert left["data"]["text"] == last["events"][0]["data"]["text"] == "last words"
+    assert ended["method"] == "notifications/events/terminated"
+    assert ended["params"]["error"]["code"] == after["error"]["code"] == UNSUPPORTED
+
+
+async def test_a_stream_ends_at_once_when_its_channel_is_closed(desk, db):
+    token, _ash, [wren], channel = await setup(desk, db, "wren")
+
+    async with stream(desk, token, channel.id) as next_frame:
+        await next_frame()
+        await Channel.close(db, wren, channel.id)
+        ended = await next_change(next_frame)
+
+    assert ended["method"] == "notifications/events/terminated"
+
+
+async def test_a_waking_message_is_delivered_promptly_after_the_database_connection_was_lost(desk, db):
+    token, _ash, [wren], channel = await setup(desk, db, "wren")
+
+    async with stream(desk, token, channel.id, heartbeatMs=60_000) as next_frame:
+        await next_frame()
+        [lost] = await db.fetch("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                                "WHERE datname = current_database() AND query LIKE 'LISTEN%'")
+        await post(db, wren, channel.id, "still there?")
+        event = await next_event(next_frame)
+
+    assert lost[0] and event["data"]["text"] == "still there?"
+
+
+async def test_an_event_carries_the_message_as_read_returns_it(desk, db):
+    token, _ash, [wren], channel = await setup(desk, db, "wren")
+    await post(db, wren, channel.id, "hello", for_members=["ash"])
+
+    [event] = (await poll(desk, token, channel.id, "1"))["events"]
+    async with desk.mcp(token) as client:
+        read_back = json.loads((await client.call_tool("read", {"channel": channel.id})).content[0].text)
+
+    assert [event["data"]] == read_back["messages"]
+    assert (event["data"]["channel"], event["data"]["from"]) == (channel.id, "wren")
+
+
+async def test_a_cursor_that_isnt_one_is_the_callers_mistake(desk, db):
+    token, _ash, _others, channel = await setup(desk, db, "wren")
+
+    for cursor in ("\u00b2", "-1", "9" * 5000):
+        reply = await call(desk, token, "events/poll", {
+            "name": "channel.message", "arguments": {"channel": channel.id}, "cursor": cursor})
+        assert reply["error"]["code"] == INVALID_PARAMS

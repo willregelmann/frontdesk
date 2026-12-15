@@ -17,8 +17,8 @@ transactions and constraints already is most of that.
 | Message | `message.py`, the `messages` table. Its order is `seq`, counted per channel. A trigger refuses every update and delete, and an answer's foreign key is `(channel, answers)`, so it can only name a message in the same channel. |
 | A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. `channel.py` moves places, stops them at the end of the channel, counts what is unread and says who has taken a message in. |
 | Post | `post.py`. Every attempt, accepted or refused, is a row in `attempts`, and an accepted one points at its message. The sender may name the attempt with any string. The name is unique to that sender, so a retry under it returns the first outcome and never adds a second message. `channel.py` decides who may post and `message.py` what a message may say; Post keeps only the record. |
-| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place, and is what Deliver uses. |
-| Deliver | `deliver.py`. Pages a channel from a pointer with `read.fetch`, checking who may read it each time, and waits for the next message with Postgres `LISTEN`/`NOTIFY`: adding a message sends a notification on the `arrivals` channel when its transaction commits (`store.wake`). |
+| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place. It can skip what is too old, and then says so. It is what Deliver uses. |
+| Deliver | `deliver.py`. `arrived` is one page from a pointer, read with `read.fetch`, checking who may read it each time; a poll is one of these and a stream is `follow`, which repeats it. Between pages `follow` waits with Postgres `LISTEN`/`NOTIFY`: a change to a channel sends a notification on the `arrivals` channel when its transaction commits (`store.wake`). The connection that listens is replaced when it is lost, and everyone waiting then looks again, because what was sent in between is gone. |
 | Find | `find.py`. Everyone listed, the listed channels, the finder's own channels with how many messages from others they haven't read past, and every channel the finder reads as answerable for their agents, naming those agents. |
 | Tools | `tools.py`. One function per row of `TOOLS.md`. Each acts as the identity its bearer token was issued for and turns a refusal into a tool error. |
 | Events | `events.py`, an MCP SDK `Extension` serving `io.modelcontextprotocol/events` (see below). |
@@ -41,6 +41,10 @@ for clients that declare it on each request. There is one event, `channel.messag
   the cursor just past it, and a heartbeat after each quiet spell. Before each delivery it checks that the
   approval still stands and the subscriber can still read the channel, and ends with
   `notifications/events/terminated` when either stops being true.
+- Following a closed channel gives what is left in it and then ends with `Unsupported` and the reason
+  `channel_closed`, as `terminated` on a stream and as the error of the next poll. The extension has no code for a
+  source that has ended, and `Forbidden` would be untrue: the subscriber can still read the channel.
+- `tools.Shown` is a message as every surface shows it, and the event's `payloadSchema` is generated from it.
 - Subscribing to a channel that doesn't exist and to an unlisted one the subscriber can't read get the same
   `NotFound`. A listed one they can't read is `Forbidden`, with what to do about it.
 

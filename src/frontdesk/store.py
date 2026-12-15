@@ -20,6 +20,13 @@ class NoChannel(Refused):
         super().__init__(f"no channel {channel!r}")
 
 
+class Closed(Refused):
+    """The channel is closed: nothing more is added to it."""
+
+    def __init__(self, channel: str):
+        super().__init__(f"channel {channel} is closed")
+
+
 def storable(text: str) -> bool:
     """Whether Postgres can hold this text: it takes neither NUL nor a lone surrogate, and JSON can carry both."""
     return "\x00" not in text and not any("\ud800" <= c <= "\udfff" for c in text)

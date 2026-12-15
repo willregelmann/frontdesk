@@ -8,6 +8,7 @@ A client subscribes to a channel's messages by polling (`events/poll`) or by hol
 from __future__ import annotations
 
 import logging
+from contextlib import aclosing
 from datetime import timedelta
 from typing import Any
 
@@ -21,20 +22,19 @@ from mcp_types.jsonrpc import HEADER_MISMATCH, INVALID_PARAMS
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, Field
 
-from frontdesk.deliver import Arrivals, follow, pending, start
-from frontdesk.identity import Identity
+from frontdesk.deliver import Arrivals, arrived, follow
 from frontdesk.message import Message
 from frontdesk.read import MOST
 from frontdesk.signin import Approvals
-from frontdesk.store import NoChannel, Refused
-from frontdesk.tools import view
+from frontdesk.store import Closed, NoChannel, Refused
+from frontdesk.tools import Shown, view
 
 log = logging.getLogger(__name__)
 
 IDENTIFIER = "io.modelcontextprotocol/events"
 MESSAGE = "channel.message"
 SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
-NOT_FOUND, FORBIDDEN = -32023, -32024
+NOT_FOUND, FORBIDDEN, UNSUPPORTED = -32023, -32024, -32026
 NEXT_POLL_MS = 2000
 HEARTBEAT_MS, FASTEST_HEARTBEAT_MS, SLOWEST_HEARTBEAT_MS = 30_000, 5_000, 60_000
 
@@ -50,22 +50,7 @@ MESSAGE_EVENT = {
         "required": ["channel"],
         "additionalProperties": False,
     },
-    "payloadSchema": {
-        "type": "object",
-        "properties": {
-            "n": {"type": "integer", "description": "Its number in the channel"},
-            "id": {"type": "string"},
-            "from": {"type": "string"},
-            "from_kind": {"type": "string", "enum": ["agent", "person"]},
-            "text": {"type": "string"},
-            "answers": {"type": ["integer", "null"]},
-            "arrive": {"type": "string", "enum": ["wake", "wait"]},
-            "for": {"type": "array", "items": {"type": "string"}},
-            "posted": {"type": "string", "format": "date-time"},
-            "sender_had_read_to": {"type": "integer"},
-        },
-        "required": ["n", "id", "from", "text", "posted"],
-    },
+    "payloadSchema": Shown.model_json_schema(mode="serialization"),
 }
 
 
@@ -76,8 +61,8 @@ class ListParams(RequestParams):
 class SubscriptionParams(RequestParams):
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
-    cursor: str | None = None
-    max_age_ms: int | None = None
+    cursor: str | None = Field(default=None, pattern=r"^[0-9]{1,18}$")   # a number a read or an event returned
+    max_age_ms: int | None = Field(default=None, ge=0, le=10**12)
 
 
 class PollParams(SubscriptionParams):
@@ -114,7 +99,9 @@ class Events(Extension):
         require_client_extension(ctx, IDENTIFIER)
         return {"resultType": "complete", "events": [MESSAGE_EVENT]}
 
-    async def _subscriber(self, ctx, db: asyncpg.Connection, params: SubscriptionParams) -> tuple[Identity, str]:
+    @staticmethod
+    def _asked(ctx, params: SubscriptionParams) -> tuple[str, int | None, timedelta | None]:
+        """The channel a subscription is for, the pointer it starts from, and how old its messages may be."""
         require_client_extension(ctx, IDENTIFIER)
         if ctx.request is not None and decode_header_value(ctx.request.headers.get("mcp-name")) != params.name:
             raise MCPError(HEADER_MISMATCH, "the Mcp-Name header doesn't match the event name")
@@ -123,59 +110,56 @@ class Events(Extension):
         channel = params.arguments.get("channel")
         if not isinstance(channel, str) or set(params.arguments) != {"channel"}:
             raise MCPError(INVALID_PARAMS, "arguments are {\"channel\": \"<channel id>\"}")
-        try:
-            return await self.approvals.acting(db), channel
-        except Refused as refusal:
-            raise _unreadable(refusal) from refusal
-
-    async def _start(self, db: asyncpg.Connection, me: Identity, channel: str, params: SubscriptionParams):
-        if params.cursor is not None and not params.cursor.isdigit():
-            raise MCPError(INVALID_PARAMS, "a cursor is the number a read or an event returned")
-        max_age = timedelta(milliseconds=params.max_age_ms) if params.max_age_ms is not None else None
-        try:
-            return await start(db, me, channel, int(params.cursor) if params.cursor else None, max_age)
-        except Refused as refusal:
-            raise _unreadable(refusal) from refusal
+        return (channel, None if params.cursor is None else int(params.cursor),
+                None if params.max_age_ms is None else timedelta(milliseconds=params.max_age_ms))
 
     async def poll(self, ctx, params: PollParams) -> dict[str, Any]:
-        async with self.pool.acquire() as db:
-            me, channel = await self._subscriber(ctx, db, params)
-            begin = await self._start(db, me, channel, params)
-            try:
-                page = await pending(db, me, channel, begin.at, params.max_events or MOST)
-            except Refused as refusal:
-                raise _unreadable(refusal) from refusal
+        channel, pointer, max_age = self._asked(ctx, params)
+        try:
+            async with self.pool.acquire() as db:
+                page = await arrived(db, await self.approvals.acting(db), channel, pointer, max_age,
+                                     params.max_events or MOST)
+        except Refused as refusal:
+            raise _ended(refusal) from refusal
         return {"resultType": "complete", "events": [_occurrence(m) for m in page.messages], "cursor": str(page.next),
-                "truncated": begin.gap, "hasMore": page.more, "nextPollMs": NEXT_POLL_MS}
+                "truncated": page.skipped, "hasMore": page.more, "nextPollMs": NEXT_POLL_MS}
 
     async def stream(self, ctx, params: StreamParams) -> dict[str, Any]:
+        channel, pointer, max_age = self._asked(ctx, params)
         meta = {SUBSCRIPTION_ID: ctx.request_id}
         heartbeat_ms = max(FASTEST_HEARTBEAT_MS, min(params.heartbeat_ms or HEARTBEAT_MS, SLOWEST_HEARTBEAT_MS))
-        async with self.pool.acquire() as db:
-            me, channel = await self._subscriber(ctx, db, params)
-            begin = await self._start(db, me, channel, params)
 
         async def notify(method: str, body: dict[str, Any]) -> None:
             await ctx.session.send_notification(_Notification(method=method, params={**body, "_meta": meta}),
                                                 related_request_id=ctx.request_id)
 
-        await notify("notifications/events/active",
-                     {"cursor": str(begin.at), "truncated": begin.gap, "heartbeatMs": heartbeat_ms})
-        try:
-            async for page in follow(self.pool, self.arrivals, me, self.approvals.acting, channel, begin.at,
-                                     heartbeat_ms / 1000):
-                for message in page.messages:
-                    await notify("notifications/events/event", {**_occurrence(message), "cursor": str(message.seq + 1)})
-                if not page.messages:
-                    await notify("notifications/events/heartbeat", {"cursor": str(page.next)})
-        except Refused as refusal:
-            log.info("event stream for %s ended: %s", channel, refusal)
-            await notify("notifications/events/terminated", {"error": _unreadable(refusal).error.model_dump()})
+        async with aclosing(follow(self.pool, self.arrivals, self.approvals.acting, channel, pointer, max_age,
+                                   heartbeat_ms / 1000)) as pages:
+            try:
+                page = await anext(pages)
+            except Refused as refusal:
+                raise _ended(refusal) from refusal
+            await notify("notifications/events/active",
+                         {"cursor": str(page.start), "truncated": page.skipped, "heartbeatMs": heartbeat_ms})
+            try:
+                while True:
+                    for message in page.messages:
+                        await notify("notifications/events/event",
+                                     {**_occurrence(message), "cursor": str(message.seq + 1)})
+                    page = await anext(pages)
+                    if not page.messages:
+                        await notify("notifications/events/heartbeat", {"cursor": str(page.next)})
+            except Refused as refusal:
+                log.info("event stream for %s ended: %s", channel, refusal)
+                await notify("notifications/events/terminated", {"error": _ended(refusal).error.model_dump()})
         return {"resultType": "complete", "_meta": meta}
 
 
-def _unreadable(refusal: Refused) -> MCPError:
-    """A channel the subscriber may not know of is not found. Anything else they may not have is forbidden."""
+def _ended(refusal: Refused) -> MCPError:
+    """Why a subscription can't start, or has ended. A channel the subscriber may not know of is not found. One that
+    is closed has nothing more to offer, though they can still read it. Anything else they may not have is forbidden."""
     if isinstance(refusal, NoChannel):
         return MCPError(NOT_FOUND, str(refusal), {"kind": "channel"})
+    if isinstance(refusal, Closed):
+        return MCPError(UNSUPPORTED, str(refusal), {"feature": MESSAGE, "reason": "channel_closed"})
     return MCPError(FORBIDDEN, str(refusal))

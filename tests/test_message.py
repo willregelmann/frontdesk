@@ -123,3 +123,15 @@ async def test_wake_and_named_members_are_hints_that_never_change_who_reads(db):
     for reader in (wren, kestrel):
         [message] = (await read(db, reader, channel.id)).messages
         assert (message.arrive, message.for_names) == ("wait", ["wren"])
+
+
+async def test_who_took_a_message_in_is_said_only_to_someone_who_can_read_its_channel(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    channel = await Channel.open(db, ash, [wren])
+    said = await post(db, ash, channel.id, "before I go")
+    await Channel.leave(db, ash, channel.id)
+    await read(db, wren, channel.id, start=2)
+
+    became = await what_became(db, ash, said.id)
+
+    assert (became.state, became.taken_in_by, became.not_yet) == ("accepted", None, None)

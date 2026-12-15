@@ -87,7 +87,7 @@ async def test_what_find_shows_can_be_used_as_it_is(db):
 
     found = await find(db, kestrel)
     [listed] = found.listed_channels
-    await (await Channel.get(db, listed.id)).join(db, kestrel)
+    await Channel.join(db, kestrel, listed.id)
     [someone] = [i for i in found.identities if i.name == "ash"]
     opened = await Channel.open(db, kestrel, [await Identity.named(db, someone.name)])
     assert opened.id
@@ -106,21 +106,21 @@ async def test_your_channels_come_with_description_members_and_how_much_you_have
 
 async def test_an_unlisted_channel_is_shown_only_to_members_and_the_answerable_person(db):
     ash, wren, will = await person(db, "ash"), await person(db, "wren"), await person(db, "will")
-    kestrel = await will.register_agent(db, "kestrel")
-    channel = await Channel.open(db, ash, [kestrel])
+    kestrel, rook = await will.register_agent(db, "kestrel"), await will.register_agent(db, "rook")
+    channel = await Channel.open(db, ash, [rook, kestrel])
 
     def ids(found):
         return [c.id for c in found.your_channels + found.listed_channels]
 
     assert ids(await find(db, wren)) == []
     assert ids(await find(db, will)) == [channel.id]
-    assert (await find(db, will)).your_channels[0].reading_for == "kestrel"
+    assert (await find(db, will)).your_channels[0].reading_for == ["kestrel", "rook"]
 
 
 async def test_a_listed_channel_is_shown_with_its_description_owners_and_members(db):
     ash, wren, kestrel = await person(db, "ash"), await person(db, "wren"), await person(db, "kestrel")
     channel = await Channel.open(db, ash, [wren], description="open to all", listed=True)
-    await channel.join(db, kestrel)
+    await Channel.join(db, kestrel, channel.id)
 
     [shown] = (await find(db, kestrel)).listed_channels
     assert (shown.description, shown.owners, shown.members) == ("open to all", ["ash", "wren"],

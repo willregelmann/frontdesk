@@ -29,12 +29,14 @@ async def start(db: asyncpg.Connection, who: Identity, channel: str, pointer: in
                 max_age: timedelta | None = None) -> Start:
     """Where a subscription starts: at ``pointer``, or at the end when there is none. ``max_age`` moves the start
     up to the first message no older than that, and says so as a gap."""
-    page = await fetch(db, who, channel, pointer, 1)
-    if pointer is None or max_age is None:
-        return Start(page.start, gap=False)
-    target = await Channel.get(db, channel)
-    floor = await target.start_at(db, datetime.now(UTC) - max_age)
-    return Start(max(page.start, floor), gap=floor > page.start)
+    target = await Channel.readable(db, who, channel)
+    if pointer is None:
+        return Start(target.end, gap=False)
+    at = target.within(pointer)
+    if max_age is None:
+        return Start(at, gap=False)
+    floor = await target.first_since(db, datetime.now(UTC) - max_age)
+    return Start(max(at, floor), gap=floor > at)
 
 
 async def pending(db: asyncpg.Connection, who: Identity, channel: str, pointer: int, limit: int = MOST) -> Page:

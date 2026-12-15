@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -9,7 +10,7 @@ import asyncpg
 
 from frontdesk.channel import Channel
 from frontdesk.identity import Identity
-from frontdesk.message import WAIT, WAKE, Message
+from frontdesk.message import WAIT, WAKE
 from frontdesk.store import Refused
 
 
@@ -36,9 +37,9 @@ async def post(db: asyncpg.Connection, sender: Identity, channel: str, text: str
         if not text.strip():
             raise Refused("a message needs some text")
         async with db.transaction():
-            target = await Channel.get(db, channel, lock=True)
             named = await Identity.resolve(db, for_members or [])
-            message = await target.append(db, sender, id, text, answers=answers, arrive=arrive, for_members=named)
+            message = await Channel.append(db, sender, channel, id, text, answers=answers, arrive=arrive,
+                                           for_members=named)
             await db.execute("INSERT INTO posts (id, sender, channel, state) VALUES ($1, $2, $3, 'accepted')",
                              id, sender.id, channel)
         return Posted(id=id, state="accepted", channel=channel, seq=message.seq)
@@ -64,14 +65,15 @@ async def _record(db: asyncpg.Connection, sender: Identity, id: UUID) -> Posted 
 
 @dataclass(frozen=True)
 class Became:
-    """What became of a post: refused, or accepted and taken in by some members and not yet by others."""
+    """What became of a post: refused, or accepted and taken in by some members and not yet by others. Who has
+    taken it in is None for a sender who can no longer read the channel."""
     id: UUID
     state: str
     channel: str | None
     seq: int | None
     reason: str | None
-    taken_in_by: list[str]
-    not_yet: list[str]
+    taken_in_by: list[str] | None
+    not_yet: list[str] | None
 
 
 async def what_became(db: asyncpg.Connection, sender: Identity, id: UUID) -> Became:
@@ -80,6 +82,8 @@ async def what_became(db: asyncpg.Connection, sender: Identity, id: UUID) -> Bec
         raise Refused(f"you have posted nothing with id {id}")
     taken_in, not_yet = [], []
     if record.state == "accepted":
-        taken_in, not_yet = await (await Message.get(db, id)).taken_in(db)
+        taken_in = not_yet = None
+        with suppress(Refused):
+            taken_in, not_yet = await Channel.taken_in(db, sender, record.channel, record.seq)
     return Became(id=id, state=record.state, channel=record.channel, seq=record.seq, reason=record.reason,
                   taken_in_by=taken_in, not_yet=not_yet)

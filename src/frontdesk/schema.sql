@@ -46,6 +46,17 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (channel, identity)
 );
 
+-- Channel.leave keeps an owner in every channel with members, and closes one without. This does the same for
+-- channels left by a server that didn't.
+UPDATE members SET owner = true FROM (
+    SELECT DISTINCT ON (channel) channel, identity FROM members m WHERE left_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM members o WHERE o.channel = m.channel AND o.left_at IS NULL AND o.owner)
+    ORDER BY channel, joined_at, identity) longest
+WHERE members.channel = longest.channel AND members.identity = longest.identity;
+
+UPDATE channels SET closed_at = now() WHERE closed_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM members WHERE channel = channels.id AND left_at IS NULL);
+
 CREATE TABLE IF NOT EXISTS messages (
     id uuid PRIMARY KEY,
     channel text NOT NULL REFERENCES channels (id),

@@ -27,7 +27,7 @@ from frontdesk.identity import Identity
 from frontdesk.message import Message
 from frontdesk.read import MOST
 from frontdesk.signin import Approvals, approved
-from frontdesk.store import Refused
+from frontdesk.store import NoChannel, Refused
 from frontdesk.tools import view
 
 log = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ class Events(Extension):
         try:
             return await start(db, me, channel, int(params.cursor) if params.cursor else None, max_age)
         except Refused as refusal:
-            raise _unreadable(channel) from refusal
+            raise _unreadable(refusal) from refusal
 
     async def poll(self, ctx, params: PollParams) -> dict[str, Any]:
         async with self.pool.acquire() as db:
@@ -145,7 +145,7 @@ class Events(Extension):
             try:
                 page = await pending(db, me, channel, begin.at, params.max_events or MOST)
             except Refused as refusal:
-                raise _unreadable(channel) from refusal
+                raise _unreadable(refusal) from refusal
         return {"resultType": "complete", "events": [_occurrence(m) for m in page.messages], "cursor": str(page.next),
                 "truncated": begin.gap, "hasMore": page.more, "nextPollMs": NEXT_POLL_MS}
 
@@ -174,12 +174,14 @@ class Events(Extension):
                     await notify("notifications/events/event", {**_occurrence(message), "cursor": str(message.seq + 1)})
                 if not page.messages:
                     await notify("notifications/events/heartbeat", {"cursor": str(page.next)})
-        except Refused:
+        except Refused as refusal:
             log.info("event stream for %s ended: its subscriber can no longer read the channel", channel)
-            await notify("notifications/events/terminated", {"error": _unreadable(channel).error.model_dump()})
+            await notify("notifications/events/terminated", {"error": _unreadable(refusal).error.model_dump()})
         return {"resultType": "complete", "_meta": meta}
 
 
-def _unreadable(channel: str) -> MCPError:
-    """One answer whether the channel doesn't exist or can't be read, so a subscription finds nothing from outside."""
-    return MCPError(NOT_FOUND, f"no channel {channel!r} that you can read", {"kind": "channel"})
+def _unreadable(refusal: Refused) -> MCPError:
+    """A channel the subscriber may not know of is not found. One they know of but can't read is forbidden."""
+    if isinstance(refusal, NoChannel):
+        return MCPError(NOT_FOUND, str(refusal), {"kind": "channel"})
+    return MCPError(FORBIDDEN, str(refusal))

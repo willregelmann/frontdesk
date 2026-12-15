@@ -12,7 +12,7 @@ from frontdesk.read import read
 
 VERSION = "2026-07-28"
 EVENTS = "io.modelcontextprotocol/events"
-NOT_FOUND = -32023
+NOT_FOUND, FORBIDDEN = -32023, -32024
 _ids = itertools.count(1)
 
 
@@ -114,6 +114,16 @@ async def test_subscribing_to_a_channel_follows_the_same_rule_as_reading_it(desk
     assert [e["data"]["text"] for e in (await poll(desk, will, watched.id, "1"))["events"]] == ["for rook"]
 
 
+async def test_subscribing_to_a_listed_channel_from_outside_is_forbidden_not_unknown(desk, db):
+    _token, ash, _others, channel = await setup(desk, db, "wren")
+    await Channel.set_listed(db, ash, channel.id, True)
+
+    outside = await call(desk, await desk.access("kestrel", 3), "events/poll", {
+        "name": "channel.message", "arguments": {"channel": channel.id}, "cursor": "1"})
+
+    assert outside["error"]["code"] == FORBIDDEN and "join" in outside["error"]["message"]
+
+
 async def test_an_event_never_counts_as_taken_in(desk, db):
     token, ash, [wren], channel = await setup(desk, db, "wren")
     said = await post(db, wren, channel.id, "hello")
@@ -128,7 +138,7 @@ async def test_an_event_never_counts_as_taken_in(desk, db):
         await next_event(next_frame)
 
     assert (await what_became(db, wren, said.id)).not_yet == ["ash"]
-    assert (await channel.member(db, ash)).place == 1
+    assert (await read(db, ash, channel.id)).start == 1
 
 
 async def test_a_subscriber_that_resumes_from_its_last_pointer_misses_nothing(desk, db):
@@ -191,7 +201,7 @@ async def test_a_stream_ends_once_its_subscriber_can_no_longer_read_the_channel(
 
     async with stream(desk, token, channel.id) as next_frame:
         await next_frame()
-        await channel.leave(db, ash)
+        await Channel.leave(db, ash, channel.id)
         await post(db, wren, channel.id, "after you left")
         ended = await next_change(next_frame)
 

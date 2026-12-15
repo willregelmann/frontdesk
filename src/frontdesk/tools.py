@@ -106,7 +106,8 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
 
     @server.tool()
     async def what_became(id: str) -> dict:
-        """What became of a message you posted: refused, or accepted and which members have taken it in."""
+        """What became of a message you posted: refused, or accepted and which members have taken it in, which is
+        null once you can no longer read the channel."""
         async def call(db, me):
             became = await what_became_(db, me, UUID(id))
             return {**asdict(became), "id": str(became.id)}
@@ -125,7 +126,7 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def invite(channel: str, name: str) -> dict:
         """Add someone to a channel you are in. They are a member at once."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).invite(db, me, *(await Identity.resolve(db, [name])))
+            await Channel.invite(db, me, channel, *(await Identity.resolve(db, [name])))
             return {"invited": name, "channel": channel}
         return await run(call)
 
@@ -133,15 +134,16 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def join(channel: str) -> dict:
         """Join a listed channel."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).join(db, me)
+            await Channel.join(db, me, channel)
             return {"joined": channel}
         return await run(call)
 
     @server.tool()
     async def leave(channel: str) -> dict:
-        """Leave a channel."""
+        """Leave a channel. When its last owner leaves, whoever has been a member longest becomes its owner. When
+        its last member leaves, it closes."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).leave(db, me)
+            await Channel.leave(db, me, channel)
             return {"left": channel}
         return await run(call)
 
@@ -149,7 +151,7 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def remove(channel: str, name: str) -> dict:
         """Remove a member from a channel you own. Owners can't remove each other."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).remove(db, me, *(await Identity.resolve(db, [name])))
+            await Channel.remove(db, me, channel, *(await Identity.resolve(db, [name])))
             return {"removed": name, "channel": channel}
         return await run(call)
 
@@ -157,7 +159,7 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def set_listed(channel: str, listed: bool) -> dict:
         """List a channel you own, so anyone listed can find and join it, or unlist it."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).set_listed(db, me, listed)
+            await Channel.set_listed(db, me, channel, listed)
             return {"channel": channel, "listed": listed}
         return await run(call)
 
@@ -165,6 +167,6 @@ def register(server: MCPServer, pool: asyncpg.Pool) -> None:
     async def close(channel: str) -> dict:
         """Close a channel you own. Nothing more can be posted to it; it can still be read."""
         async def call(db, me):
-            await (await Channel.get(db, channel)).close(db, me)
+            await Channel.close(db, me, channel)
             return {"closed": channel}
         return await run(call)

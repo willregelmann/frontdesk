@@ -7,9 +7,9 @@ import pytest
 from conftest import person
 
 from frontdesk.channel import Channel
+from frontdesk.find import find
 from frontdesk.identity import Identity
-from frontdesk.message import Message
-from frontdesk.post import post
+from frontdesk.post import post, what_became
 from frontdesk.read import read
 from frontdesk.store import Refused
 
@@ -21,7 +21,7 @@ async def test_only_members_post_and_every_member_reads_all_of_it_from_its_start
     await post(db, wren, channel.id, "two")
 
     assert (await post(db, kestrel, channel.id, "let me in")).state == "refused"
-    await channel.invite(db, ash, kestrel)
+    await Channel.invite(db, ash, channel.id, kestrel)
     assert [m.text for m in (await read(db, kestrel, channel.id)).messages] == ["one", "two"]
 
 
@@ -60,7 +60,7 @@ async def test_each_member_has_their_own_place_taken_in_only_by_reading_past(db)
     await post(db, ash, channel.id, "second")
 
     async def taken_in_by():
-        return (await (await Message.get(db, first.id)).taken_in(db))[0]
+        return (await what_became(db, ash, first.id)).taken_in_by
 
     page = await read(db, wren, channel.id)
     assert [m.text for m in page.messages] == ["first", "second"]
@@ -90,7 +90,7 @@ async def test_anyone_listed_can_open_a_channel_with_anyone_listed(db):
 
     channel = await Channel.open(db, ash, [agent])
 
-    assert {m.name for m in await channel.members(db)} == {"ash", "wren-bot"}
+    assert (await find(db, ash)).your_channels[0].members == ["ash", "wren-bot"]
     assert (await post(db, ash, channel.id, "hello")).state == "accepted"
 
 
@@ -98,10 +98,10 @@ async def test_being_invited_makes_a_member_at_once_and_anyone_can_leave(db):
     ash, wren, kestrel = await person(db, "ash"), await person(db, "wren"), await person(db, "kestrel")
     channel = await Channel.open(db, ash, [wren])
 
-    await channel.invite(db, wren, kestrel)
+    await Channel.invite(db, wren, channel.id, kestrel)
     assert (await post(db, kestrel, channel.id, "here")).state == "accepted"
 
-    await channel.leave(db, ash)
+    await Channel.leave(db, ash, channel.id)
     assert (await post(db, ash, channel.id, "still here?")).state == "refused"
 
 
@@ -111,42 +111,43 @@ async def test_an_unlisted_channel_cant_be_found_or_joined_from_outside(db):
     listed = await Channel.open(db, ash, [wren], listed=True)
 
     with pytest.raises(Refused):
-        await unlisted.join(db, kestrel)
-    await listed.join(db, kestrel)
-    assert await listed.member(db, kestrel) is not None
+        await Channel.join(db, kestrel, unlisted.id)
+    await Channel.join(db, kestrel, listed.id)
+    assert (await post(db, kestrel, listed.id, "hello")).state == "accepted"
 
 
 async def test_the_members_a_channel_was_opened_with_own_it(db):
     ash, wren, kestrel = await person(db, "ash"), await person(db, "wren"), await person(db, "kestrel")
     channel = await Channel.open(db, ash, [wren])
-    await channel.invite(db, ash, kestrel)
+    await Channel.invite(db, ash, channel.id, kestrel)
 
-    assert {m.name: m.owner for m in await channel.members(db)} == {"ash": True, "wren": True, "kestrel": False}
+    [shown] = (await find(db, ash)).your_channels
+    assert (shown.owners, shown.members) == (["ash", "wren"], ["ash", "kestrel", "wren"])
 
 
 async def test_only_an_owner_lists_closes_or_removes_and_owners_cant_remove_each_other(db):
     ash, wren, kestrel, rook = [await person(db, n) for n in ("ash", "wren", "kestrel", "rook")]
     channel = await Channel.open(db, ash, [wren])
-    await channel.invite(db, ash, kestrel)
-    await channel.invite(db, ash, rook)
+    await Channel.invite(db, ash, channel.id, kestrel)
+    await Channel.invite(db, ash, channel.id, rook)
 
-    for attempt in (channel.set_listed(db, kestrel, True), channel.close(db, kestrel),
-                    channel.remove(db, kestrel, rook)):
+    for attempt in (Channel.set_listed(db, kestrel, channel.id, True), Channel.close(db, kestrel, channel.id),
+                    Channel.remove(db, kestrel, channel.id, rook)):
         with pytest.raises(Refused):
             await attempt
     with pytest.raises(Refused):
-        await channel.remove(db, ash, wren)
+        await Channel.remove(db, ash, channel.id, wren)
 
-    await channel.remove(db, wren, rook)
-    await channel.set_listed(db, wren, True)
-    assert await channel.member(db, rook) is None
-    assert (await Channel.get(db, channel.id)).listed
+    await Channel.remove(db, wren, channel.id, rook)
+    await Channel.set_listed(db, wren, channel.id, True)
+    [shown] = (await find(db, rook)).listed_channels
+    assert shown.members == ["ash", "kestrel", "wren"]
 
 
 async def test_a_closed_channel_says_so_and_refuses_posts(db):
     ash, wren = await person(db, "ash"), await person(db, "wren")
     channel = await Channel.open(db, ash, [wren])
-    await channel.close(db, wren)
+    await Channel.close(db, wren, channel.id)
 
     refused = await post(db, ash, channel.id, "anyone?")
     assert refused.state == "refused" and "closed" in refused.reason
@@ -158,12 +159,62 @@ async def test_the_answerable_person_reads_every_channel_of_their_agent_without_
     agent = await will.register_agent(db, "kestrel")
     channel = await Channel.open(db, ash, [agent])
     said = await post(db, ash, channel.id, "for kestrel")
-    places = {m.name: m.place for m in await channel.members(db)}
 
     page = await read(db, will, channel.id)
     await read(db, will, channel.id, start=page.next)
 
     assert [m.text for m in page.messages] == ["for kestrel"]
-    assert {m.name: m.place for m in await channel.members(db)} == places
-    assert (await Message.get(db, said.id)).seq == (await Channel.get(db, channel.id)).last_seq
-    assert await channel.member(db, will) is None
+    assert (await what_became(db, ash, said.id)).not_yet == ["kestrel"]
+    assert [m.text for m in (await read(db, agent, channel.id)).messages] == ["for kestrel"]
+
+
+async def test_when_the_last_owner_leaves_the_longest_standing_member_owns_the_channel(db):
+    ash, wren, kestrel, rook = [await person(db, n) for n in ("ash", "wren", "kestrel", "rook")]
+    channel = await Channel.open(db, ash, [wren])
+    await Channel.invite(db, ash, channel.id, rook)
+    await Channel.invite(db, ash, channel.id, kestrel)
+
+    await Channel.leave(db, ash, channel.id)
+    assert (await find(db, rook)).your_channels[0].owners == ["wren"]
+    await Channel.leave(db, wren, channel.id)
+
+    assert (await find(db, rook)).your_channels[0].owners == ["rook"]
+    await Channel.close(db, rook, channel.id)
+
+
+async def test_owners_leaving_at_the_same_moment_never_leave_a_channel_without_one(pool, db):
+    ash, wren, kestrel = await person(db, "ash"), await person(db, "wren"), await person(db, "kestrel")
+
+    async def leave(who: Identity, id: str):
+        async with pool.acquire() as connection:
+            await Channel.leave(connection, who, id)
+
+    for _ in range(20):
+        channel = await Channel.open(db, ash, [wren])
+        await Channel.invite(db, ash, channel.id, kestrel)
+        await asyncio.gather(leave(ash, channel.id), leave(wren, channel.id))
+
+    assert {tuple(c.owners) for c in (await find(db, kestrel)).your_channels} == {("kestrel",)}
+
+
+async def test_a_channel_whose_last_member_has_left_is_closed(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    channel = await Channel.open(db, ash, [], listed=True)
+    await Channel.leave(db, ash, channel.id)
+
+    with pytest.raises(Refused):
+        await Channel.join(db, wren, channel.id)
+    assert (await find(db, wren)).listed_channels == []
+
+
+async def test_someone_who_comes_back_keeps_their_place_and_is_not_an_owner(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    channel = await Channel.open(db, ash, [wren])
+    await post(db, ash, channel.id, "before")
+    await read(db, wren, channel.id, start=2)
+    await Channel.leave(db, wren, channel.id)
+    await post(db, ash, channel.id, "while away")
+    await Channel.invite(db, ash, channel.id, wren)
+
+    assert [m.text for m in (await read(db, wren, channel.id)).messages] == ["while away"]
+    assert (await find(db, wren)).your_channels[0].owners == ["ash"]

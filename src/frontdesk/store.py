@@ -13,6 +13,13 @@ class Refused(Exception):
     """The desk would not do what was asked, and says why."""
 
 
+class NoChannel(Refused):
+    """There is no such channel, or none that whoever asked may know of. Both get this one answer."""
+
+    def __init__(self, channel: str):
+        super().__init__(f"no channel {channel!r}")
+
+
 async def connect(database_url: str) -> asyncpg.Pool:
     pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10)
     # Several replicas may start at once; the lock keeps them from applying the schema together.

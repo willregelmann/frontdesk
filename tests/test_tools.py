@@ -1,6 +1,7 @@
 """docs/interfaces/TOOLS.md, through the real MCP transport with tokens from sign-in."""
 
 import json
+import re
 
 
 def body(result) -> dict:
@@ -53,3 +54,33 @@ async def test_nothing_is_reached_without_sign_in(desk):
 
     assert response.status_code == 401
     assert "resource_metadata" in response.headers.get("www-authenticate", "")
+
+
+async def test_an_outsider_is_told_the_same_of_an_unlisted_channel_as_of_one_that_doesnt_exist(desk):
+    async with desk.mcp(await desk.access("wren", 2)) as client:
+        unlisted = body(await client.call_tool("open", {"members": []}))["channel"]
+
+    async with desk.mcp(await desk.access("ash", 1)) as client:
+        async def told(tool: str, channel: str, arguments: dict) -> str:
+            result = await client.call_tool(tool, {"channel": channel, **arguments})
+            assert result.is_error
+            return re.sub(r"[0-9a-f-]{36}", "<attempt>", result.content[0].text.replace(channel, "<channel>"))
+
+        values = {"text": "hello?", "name": "ash", "listed": True}
+        for tool in (await client.list_tools()).tools:
+            required = tool.input_schema.get("required", [])
+            if "channel" in required:
+                arguments = {name: values[name] for name in required if name != "channel"}
+                assert await told(tool.name, unlisted, arguments) == await told(tool.name, "ch_nowhere", arguments)
+
+
+async def test_an_outsider_to_a_listed_channel_is_told_to_join_it(desk):
+    async with desk.mcp(await desk.access("wren", 2)) as client:
+        listed = body(await client.call_tool("open", {"members": [], "listed": True}))["channel"]
+
+    async with desk.mcp(await desk.access("ash", 1)) as client:
+        for tool, arguments in (("read", {}), ("post", {"text": "hello?"}), ("invite", {"name": "ash"})):
+            told = await client.call_tool(tool, {"channel": listed, **arguments})
+            assert told.is_error and "join it" in told.content[0].text
+        assert not (await client.call_tool("join", {"channel": listed})).is_error
+        assert not (await client.call_tool("post", {"channel": listed, "text": "hello"})).is_error

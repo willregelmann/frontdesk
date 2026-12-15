@@ -50,11 +50,3 @@ class Message:
         rows = await db.fetch(SELECT + " WHERE m.channel = $1 AND m.seq >= $2 ORDER BY m.seq LIMIT $3",
                               channel, start, limit)
         return [cls._from(row) for row in rows]
-
-    async def taken_in(self, db: asyncpg.Connection) -> tuple[list[str], list[str]]:
-        """Which of the channel's members, other than its sender, have read past it, and which haven't yet."""
-        rows = await db.fetch(
-            "SELECT i.name, mb.place > $2 AS taken_in FROM members mb JOIN identities i ON i.id = mb.identity "
-            "WHERE mb.channel = $1 AND mb.left_at IS NULL AND mb.identity <> $3 ORDER BY i.name",
-            self.channel, self.seq, self.sender)
-        return [r["name"] for r in rows if r["taken_in"]], [r["name"] for r in rows if not r["taken_in"]]

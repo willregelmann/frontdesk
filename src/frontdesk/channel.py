@@ -1,42 +1,67 @@
-"""Channel: a conversation among its members, only ever added to (docs/primitives/CHANNEL.md)."""
+"""Channel: a conversation among its members, only ever added to (docs/primitives/CHANNEL.md).
+
+What someone can do with a channel, and what they are told about it, follows from how they stand to it. Every
+operation names who is asking and which channel, and works out their standing from the channel as it is now.
+"""
 
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
+from typing import Self
 from uuid import UUID
 
 import asyncpg
 
 from frontdesk.identity import Identity
 from frontdesk.message import Message
-from frontdesk.store import Refused
+from frontdesk.store import NoChannel, Refused
 
 ARRIVALS = "arrivals"
-_COLUMNS = "id, description, listed, opened_by, closed_at IS NOT NULL AS closed, last_seq"
 
 
-@dataclass(frozen=True)
-class Member:
-    identity: UUID
-    name: str
-    owner: bool
-    place: int
+class Standing(StrEnum):
+    """How an identity stands to a channel: the first of these that applies."""
+    OWNER = "owner"
+    MEMBER = "member"
+    READER = "reader"   # the person answerable for an agent that is a member
+    OUTSIDER = "outsider"
+
+
+# Every channel, as $1 stands to it.
+_SEEN = """
+    SELECT c.id, c.description, c.listed, c.closed_at IS NOT NULL AS closed, c.last_seq + 1 AS "end", me.place,
+           CASE WHEN me.owner THEN 'owner' WHEN me.identity IS NOT NULL THEN 'member'
+                WHEN cardinality(answered_for.names) > 0 THEN 'reader' ELSE 'outsider' END AS standing,
+           CASE WHEN me.identity IS NULL THEN answered_for.names ELSE '{}' END AS reading_for
+    FROM channels c
+    LEFT JOIN members me ON me.channel = c.id AND me.identity = $1 AND me.left_at IS NULL
+    CROSS JOIN LATERAL (SELECT ARRAY(
+        SELECT i.name FROM members m JOIN identities i ON i.id = m.identity
+        WHERE m.channel = c.id AND m.left_at IS NULL AND i.answerable = $1 ORDER BY i.name) AS names) answered_for
+"""
 
 
 @dataclass(frozen=True)
 class Channel:
+    """A channel as one identity stands to it, at the moment they asked."""
     id: str
     description: str
     listed: bool
-    opened_by: UUID
     closed: bool
-    last_seq: int
+    end: int                  # the place just past the last message
+    standing: Standing
+    place: int | None         # a member's own: the next message they have not read past
+    reading_for: list[str]    # a reader's agents in the channel
 
     @classmethod
-    def _from(cls, row: asyncpg.Record) -> Channel:
-        return cls(**{field: row[field] for field in cls.__dataclass_fields__})
+    def _from(cls, row: asyncpg.Record) -> Self:
+        fields = {field: row[field] for field in cls.__dataclass_fields__}
+        return cls(**{**fields, "standing": Standing(row["standing"])})
 
     @classmethod
     async def open(cls, db: asyncpg.Connection, by: Identity, others: list[Identity], description: str = "",
@@ -49,120 +74,210 @@ class Channel:
                              id, description, listed, by.id)
             await db.executemany("INSERT INTO members (channel, identity, owner) VALUES ($1, $2, true)",
                                  [(id, member) for member in everyone])
-        return await cls.get(db, id)
+        return await cls.seen_by(db, by, id)
 
     @classmethod
-    async def get(cls, db: asyncpg.Connection, id: str, *, lock: bool = False) -> Channel:
-        row = await db.fetchrow(f"SELECT {_COLUMNS} FROM channels WHERE id = $1" + (" FOR UPDATE" if lock else ""), id)
-        if row is None:
-            raise Refused(f"no channel {id!r}")
-        return cls._from(row)
+    async def seen_by(cls, db: asyncpg.Connection, who: Identity, id: str) -> Channel:
+        """The channel as ``who`` stands to it. An outsider sees only a listed one."""
+        row = await db.fetchrow(_SEEN + " WHERE c.id = $2", who.id, id)
+        channel = cls._from(row) if row else None
+        if channel is None or (channel.standing is Standing.OUTSIDER and not channel.listed):
+            raise NoChannel(id)
+        return channel
 
-    async def members(self, db: asyncpg.Connection) -> list[Member]:
-        rows = await db.fetch(
-            "SELECT m.identity, i.name, m.owner, m.place FROM members m JOIN identities i ON i.id = m.identity "
-            "WHERE m.channel = $1 AND m.left_at IS NULL ORDER BY i.name", self.id)
-        return [Member(**dict(row)) for row in rows]
+    @classmethod
+    async def readable(cls, db: asyncpg.Connection, who: Identity, id: str) -> Channel:
+        """The channel, for someone who may read it: a member, or the person answerable for one."""
+        channel = await cls.seen_by(db, who, id)
+        if channel.standing is Standing.OUTSIDER:
+            raise channel._turned_away()
+        return channel
 
-    async def member(self, db: asyncpg.Connection, who: Identity) -> Member | None:
-        return next((m for m in await self.members(db) if m.identity == who.id), None)
+    @classmethod
+    async def known_to(cls, db: asyncpg.Connection, who: Identity) -> list[Listing]:
+        """Every channel ``who`` can read, and every listed one they could join."""
+        rows = await db.fetch(_LISTINGS, who.id)
+        return [Listing._from(row) for row in rows]
 
-    async def readable_by(self, db: asyncpg.Connection, who: Identity) -> bool:
-        """Members read a channel, and so does the person answerable for any agent in it."""
-        return await db.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM members m JOIN identities i ON i.id = m.identity "
-            "WHERE m.channel = $1 AND m.left_at IS NULL AND (m.identity = $2 OR i.answerable = $2))",
-            self.id, who.id)
+    @classmethod
+    @asynccontextmanager
+    async def _changing(cls, db: asyncpg.Connection, who: Identity, id: str) -> AsyncIterator[Channel]:
+        """The channel as ``who`` stands to it, held so nothing about it changes until the change commits."""
+        async with db.transaction():
+            # A statement of its own: one that waits for the lock goes on to see the members as they were before
+            # it waited, so standing has to be read by the next one.
+            await db.execute("SELECT 1 FROM channels WHERE id = $1 FOR UPDATE", id)
+            yield await cls.seen_by(db, who, id)
+
+    @property
+    def joinable(self) -> bool:
+        return self.listed and not self.closed
+
+    @property
+    def _is_member(self) -> bool:
+        return self.standing in (Standing.OWNER, Standing.MEMBER)
+
+    def _turned_away(self) -> Refused:
+        """What an outsider to a listed channel is told when they ask for what its members have."""
+        return Refused(f"channel {self.id} is closed" if self.closed
+                       else f"you aren't a member of {self.id}: it is listed, so join it first")
+
+    def _refuse_unless_member(self, what: str) -> None:
+        if self.standing is Standing.OUTSIDER:
+            raise self._turned_away()
+        if not self._is_member:
+            raise Refused(f"only a member of {self.id} can {what}")
+
+    def _refuse_unless_owner(self) -> None:
+        if self.standing is not Standing.OWNER:
+            raise Refused(f"only an owner of {self.id} can do that")
 
     def _refuse_if_closed(self) -> None:
         if self.closed:
             raise Refused(f"channel {self.id} is closed")
 
-    async def _refuse_unless_owner(self, db: asyncpg.Connection, by: Identity) -> None:
-        member = await self.member(db, by)
-        if member is None or not member.owner:
-            raise Refused(f"only an owner of {self.id} can do that")
+    @classmethod
+    async def invite(cls, db: asyncpg.Connection, by: Identity, id: str, who: Identity) -> None:
+        """Any member can invite someone, and being invited makes them a member at once."""
+        async with cls._changing(db, by, id) as channel:
+            channel._refuse_unless_member("invite")
+            channel._refuse_if_closed()
+            await cls._add(db, id, who)
 
-    async def _add(self, db: asyncpg.Connection, who: Identity) -> None:
+    @classmethod
+    async def join(cls, db: asyncpg.Connection, who: Identity, id: str) -> None:
+        async with cls._changing(db, who, id) as channel:
+            channel._refuse_if_closed()
+            if not channel.listed and not channel._is_member:
+                raise Refused(f"{id} isn't listed: a member has to invite you")
+            await cls._add(db, id, who)
+
+    @staticmethod
+    async def _add(db: asyncpg.Connection, id: str, who: Identity) -> None:
         await db.execute(
             "INSERT INTO members (channel, identity, owner) VALUES ($1, $2, false) "
             "ON CONFLICT (channel, identity) DO UPDATE SET left_at = NULL, joined_at = now() "
-            "WHERE members.left_at IS NOT NULL", self.id, who.id)
+            "WHERE members.left_at IS NOT NULL", id, who.id)
 
-    async def invite(self, db: asyncpg.Connection, by: Identity, who: Identity) -> None:
-        """Any member can invite someone, and being invited makes them a member at once."""
-        self._refuse_if_closed()
-        if await self.member(db, by) is None:
-            raise Refused(f"only a member of {self.id} can invite")
-        await self._add(db, who)
+    @classmethod
+    async def leave(cls, db: asyncpg.Connection, who: Identity, id: str) -> None:
+        """Leave a channel. If no owner is left, whoever has been a member longest becomes one, and if no member
+        is left, the channel closes."""
+        async with cls._changing(db, who, id) as channel:
+            if not channel._is_member:
+                raise Refused(f"you aren't a member of {id}")
+            await cls._drop(db, id, who)
+            await db.execute(
+                "UPDATE members SET owner = true WHERE channel = $1 AND identity = ("
+                "SELECT identity FROM members WHERE channel = $1 AND left_at IS NULL "
+                "ORDER BY joined_at, identity LIMIT 1) AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL AND owner)", id)
+            await db.execute(
+                "UPDATE channels SET closed_at = now() WHERE id = $1 AND closed_at IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL)", id)
 
-    async def join(self, db: asyncpg.Connection, who: Identity) -> None:
-        if not self.listed and await self.member(db, who) is None:
-            raise Refused(f"no listed channel {self.id!r}")   # an unlisted channel isn't found from outside
-        self._refuse_if_closed()
-        await self._add(db, who)
+    @classmethod
+    async def remove(cls, db: asyncpg.Connection, by: Identity, id: str, who: Identity) -> None:
+        async with cls._changing(db, by, id) as channel:
+            channel._refuse_unless_owner()
+            owner = await db.fetchval(
+                "SELECT owner FROM members WHERE channel = $1 AND identity = $2 AND left_at IS NULL", id, who.id)
+            if owner is None:
+                raise Refused(f"{who.name} isn't a member of {id}")
+            if owner:
+                raise Refused("owners can't remove each other")
+            await cls._drop(db, id, who)
 
-    async def leave(self, db: asyncpg.Connection, who: Identity) -> None:
-        if await self.member(db, who) is None:
-            raise Refused(f"you aren't a member of {self.id}")
-        await self._drop(db, who)
-
-    async def remove(self, db: asyncpg.Connection, by: Identity, who: Identity) -> None:
-        await self._refuse_unless_owner(db, by)
-        member = await self.member(db, who)
-        if member is None:
-            raise Refused(f"{who.name} isn't a member of {self.id}")
-        if member.owner:
-            raise Refused("owners can't remove each other")
-        await self._drop(db, who)
-
-    async def _drop(self, db: asyncpg.Connection, who: Identity) -> None:
-        # Owners are the members a channel was opened with: someone who leaves and comes back is a member.
+    @staticmethod
+    async def _drop(db: asyncpg.Connection, id: str, who: Identity) -> None:
+        # Their place stays with the row, so someone who comes back carries on from it, as a member and not an owner.
         await db.execute("UPDATE members SET left_at = now(), owner = false WHERE channel = $1 AND identity = $2",
-                         self.id, who.id)
+                         id, who.id)
 
-    async def set_listed(self, db: asyncpg.Connection, by: Identity, listed: bool) -> None:
-        await self._refuse_unless_owner(db, by)
-        await db.execute("UPDATE channels SET listed = $2 WHERE id = $1", self.id, listed)
+    @classmethod
+    async def set_listed(cls, db: asyncpg.Connection, by: Identity, id: str, listed: bool) -> None:
+        async with cls._changing(db, by, id) as channel:
+            channel._refuse_unless_owner()
+            await db.execute("UPDATE channels SET listed = $2 WHERE id = $1", id, listed)
 
-    async def close(self, db: asyncpg.Connection, by: Identity) -> None:
-        await self._refuse_unless_owner(db, by)
-        await db.execute("UPDATE channels SET closed_at = coalesce(closed_at, now()) WHERE id = $1", self.id)
+    @classmethod
+    async def close(cls, db: asyncpg.Connection, by: Identity, id: str) -> None:
+        async with cls._changing(db, by, id) as channel:
+            channel._refuse_unless_owner()
+            await db.execute("UPDATE channels SET closed_at = coalesce(closed_at, now()) WHERE id = $1", id)
 
-    async def append(self, db: asyncpg.Connection, sender: Identity, id: UUID, text: str, *, answers: int | None,
-                     arrive: str, for_members: list[Identity]) -> Message:
-        """Add a message at the end. Call inside a transaction, on a channel got with ``lock=True``, so
-        every message gets the next place in the one order."""
-        self._refuse_if_closed()
-        members = {m.identity: m for m in await self.members(db)}
-        if sender.id not in members:
-            raise Refused(f"only members post to {self.id}")
-        strangers = [i.name for i in for_members if i.id not in members]
-        if strangers:
-            raise Refused(f"not members of {self.id}: {', '.join(strangers)}")
-        answered = None
-        if answers is not None:
-            answered = await db.fetchval("SELECT id FROM messages WHERE channel = $1 AND seq = $2", self.id, answers)
-            if answered is None:
-                raise Refused(f"there is no message {answers} in {self.id} for it to answer")
-        seq = await db.fetchval("UPDATE channels SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq",
-                                self.id)
-        await db.execute(
-            "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-            id, self.id, seq, sender.id, text, answered, arrive, [i.id for i in for_members],
-            members[sender.id].place)
-        # Postgres sends a notification when the transaction commits, so nobody is woken for a message that
-        # was never added.
-        await db.execute("SELECT pg_notify($1, $2)", ARRIVALS, self.id)
-        return await Message.get(db, id)
+    @classmethod
+    async def append(cls, db: asyncpg.Connection, sender: Identity, id: str, message: UUID, text: str, *,
+                     answers: int | None, arrive: str, for_members: list[Identity]) -> Message:
+        """Add a message at the end, in the one order every member reads."""
+        async with cls._changing(db, sender, id) as channel:
+            channel._refuse_unless_member("post")
+            channel._refuse_if_closed()
+            members = {row["identity"] for row in await db.fetch(
+                "SELECT identity FROM members WHERE channel = $1 AND left_at IS NULL", id)}
+            strangers = [i.name for i in for_members if i.id not in members]
+            if strangers:
+                raise Refused(f"not members of {id}: {', '.join(strangers)}")
+            answered = None
+            if answers is not None:
+                answered = await db.fetchval("SELECT id FROM messages WHERE channel = $1 AND seq = $2", id, answers)
+                if answered is None:
+                    raise Refused(f"there is no message {answers} in {id} for it to answer")
+            await db.execute("UPDATE channels SET last_seq = $2 WHERE id = $1", id, channel.end)
+            await db.execute(
+                "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                message, id, channel.end, sender.id, text, answered, arrive, [i.id for i in for_members], channel.place)
+            # Postgres sends a notification when the transaction commits, so nobody is woken for a message that
+            # was never added.
+            await db.execute("SELECT pg_notify($1, $2)", ARRIVALS, id)
+            return await Message.get(db, message)
 
-    async def start_at(self, db: asyncpg.Connection, since: datetime) -> int:
+    def within(self, pointer: int) -> int:
+        """The pointer, kept inside the channel: one past the end would take in messages not posted yet."""
+        return max(1, min(pointer, self.end))
+
+    async def first_since(self, db: asyncpg.Connection, since: datetime) -> int:
         """The place of the first message posted at or after ``since``."""
         first = await db.fetchval("SELECT min(seq) FROM messages WHERE channel = $1 AND posted_at >= $2",
                                   self.id, since)
-        return first or self.last_seq + 1
+        return first or self.end
 
-    async def move_place(self, db: asyncpg.Connection, who: Identity, place: int) -> None:
+    @classmethod
+    async def move_place(cls, db: asyncpg.Connection, who: Identity, id: str, place: int) -> None:
+        """Move a member's place: everything before it is taken in. Nobody else has a place to move."""
+        channel = await cls.readable(db, who, id)
         await db.execute("UPDATE members SET place = $3 WHERE channel = $1 AND identity = $2 AND left_at IS NULL",
-                         self.id, who.id, place)
+                         id, who.id, channel.within(place))
+
+    @classmethod
+    async def taken_in(cls, db: asyncpg.Connection, who: Identity, id: str, seq: int) -> tuple[list[str], list[str]]:
+        """Which members other than ``who`` have read past message ``seq``, and which haven't yet. Said only to
+        someone who can read the channel."""
+        await cls.readable(db, who, id)
+        rows = await db.fetch(
+            "SELECT i.name, m.place > $2 AS taken_in FROM members m JOIN identities i ON i.id = m.identity "
+            "WHERE m.channel = $1 AND m.left_at IS NULL AND m.identity <> $3 ORDER BY i.name", id, seq, who.id)
+        return [r["name"] for r in rows if r["taken_in"]], [r["name"] for r in rows if not r["taken_in"]]
+
+
+@dataclass(frozen=True)
+class Listing(Channel):
+    """A channel as it is shown to someone looking for one."""
+    owners: list[str]
+    members: list[str]
+    unread: int | None    # for a member: messages from others they haven't taken in
+
+
+_LISTINGS = f"""
+    SELECT seen.*,
+           ARRAY(SELECT i.name FROM members m JOIN identities i ON i.id = m.identity
+                 WHERE m.channel = seen.id AND m.left_at IS NULL AND m.owner ORDER BY i.name) AS owners,
+           ARRAY(SELECT i.name FROM members m JOIN identities i ON i.id = m.identity
+                 WHERE m.channel = seen.id AND m.left_at IS NULL ORDER BY i.name) AS members,
+           CASE WHEN seen.place IS NOT NULL THEN (
+               SELECT count(*) FROM messages
+               WHERE channel = seen.id AND seq >= seen.place AND sender <> $1) END AS unread
+    FROM ({_SEEN}) seen
+    WHERE seen.standing <> 'outsider' OR (seen.listed AND NOT seen.closed)
+    ORDER BY seen.id
+"""

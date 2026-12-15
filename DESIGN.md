@@ -13,19 +13,20 @@ transactions and constraints already is most of that.
 | In the map | In the code |
 |---|---|
 | Identity | `identity.py`, the `identities` table. A person's first GitHub sign-in registers them under their GitHub login; an agent is registered only from the approval page, by the person it answers to. A name is never freed: an identity that leaves keeps its row. |
-| Channel | `channel.py`, the `channels` and `members` tables. Owners are the `members` rows made when the channel was opened; leaving clears `owner`, so coming back makes a plain member. |
+| Channel | `channel.py`, the `channels` and `members` tables. One query works out how an identity stands to a channel (owner, member, reader for an agent, or outsider), for one channel or for every channel they may know of, and no other module reads `members`. Every operation names who is asking and which channel. One that changes a channel locks its row and then reads the standing, so it acts on the channel as it is, and it nests inside a caller's transaction. Owners are the `members` rows made when the channel was opened; leaving clears `owner`, so coming back makes a plain member. Leaving also passes ownership on when no owner is left, and closes the channel when no member is. |
 | Message | `message.py`, the `messages` table. Its order is `seq`, counted per channel. A trigger refuses every update and delete, and an answer's foreign key is `(channel, answers)`, so it can only name a message in the same channel. |
-| A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. |
+| A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. `channel.py` moves places, stops them at the end of the channel, counts what is unread and says who has taken a message in. |
 | Post | `post.py`. The sender may give the attempt an id; every attempt, accepted or refused, is a row in `posts`, so a retry with the same id returns the first outcome and never adds a second message. |
-| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. A pointer past the end stops at the end. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place, and is what Deliver uses. |
+| Read | `read.py`. A read starts at the pointer given, at the first message posted at or after a time, or at the member's place, and moves the member's place to where it started. The person answerable for an agent reads without a place of their own. `fetch` is the same paging without moving any place, and is what Deliver uses. |
 | Deliver | `deliver.py`. Pages a channel from a pointer with `read.fetch`, checking who may read it each time, and waits for the next message with Postgres `LISTEN`/`NOTIFY`: adding a message sends a notification on the `arrivals` channel when its transaction commits. |
-| Find | `find.py`. Everyone listed, the listed channels, the finder's own channels with how many messages from others they haven't read past, and every channel the finder reads as answerable for one of their agents. |
+| Find | `find.py`. Everyone listed, the listed channels, the finder's own channels with how many messages from others they haven't read past, and every channel the finder reads as answerable for their agents, naming those agents. |
 | Tools | `tools.py`. One function per row of `TOOLS.md`. Each acts as the identity its bearer token was issued for and turns a refusal into a tool error. |
 | Events | `events.py`, an MCP SDK `Extension` serving `io.modelcontextprotocol/events` (see below). |
 | Sign-in | `signin.py`. The desk is the OAuth authorization server for its own MCP clients (the SDK's `OAuthAuthorizationServerProvider`, with dynamic client registration and PKCE). |
 
 `store.Refused` is the one way the core says no: the tools turn it into an MCP tool error carrying
-its reason, and the sign-in pages into a page that says what went wrong.
+its reason, and the sign-in pages into a page that says what went wrong. `store.NoChannel` is the `Refused`
+for a channel that doesn't exist and for an unlisted one asked for from outside, so nobody can tell them apart.
 
 ## Events
 
@@ -40,7 +41,8 @@ for clients that declare it on each request. There is one event, `channel.messag
   the cursor just past it, and a heartbeat after each quiet spell. Before each delivery it checks that the
   token is still valid and the subscriber can still read the channel, and ends with
   `notifications/events/terminated` when either stops being true.
-- Subscribing to a channel that doesn't exist and to one the subscriber can't read get the same `NotFound`.
+- Subscribing to a channel that doesn't exist and to an unlisted one the subscriber can't read get the same
+  `NotFound`. A listed one they can't read is `Forbidden`, with what to do about it.
 
 ## Sign-in
 

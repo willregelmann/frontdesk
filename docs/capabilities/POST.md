@@ -8,6 +8,7 @@ What to say, in which channel and how urgently takes judgment, so the sender mak
 
 - **Post comes back as soon as the message is in the channel, and says only that.** It never implies any member has read it.
 - **Every attempt to post leaves a record the sender can look up,** including the ones refused, with why.
+- A sender can name an attempt. Posting again under the same name is the same attempt, with the same outcome, and one sender's names never meet another's.
 - A post from someone who isn't a member is refused. Joining a listed channel, or opening a new one, is up to them.
 - Opening a channel with someone and posting in it never waits on them to do anything first.
 - Nothing limits how often, how far or when messages are posted. The record of every attempt is what shows misuse.

@@ -68,13 +68,13 @@ class ShownEnvelope(BaseModel):
     arrive: Literal["wake", "wait"]
     for_members: list[str] = Field(alias="for", description="The members it is for, when it names any")
     posted: str = Field(json_schema_extra={"format": "date-time"})
+    answers: int | None = Field(description="The number of the message it answers")
 
 
 class Shown(ShownEnvelope):
     """A message as every surface shows it."""
     id: str
     text: str
-    answers: int | None = Field(description="The number of the message it answers")
     sender_had_read_to: int = Field(description="The last message its sender had read past when posting it")
 
 
@@ -84,11 +84,12 @@ Place = Annotated[int, Field(ge=1, le=10**18)]
 def envelope(message: Envelope) -> dict[str, Any]:
     return ShownEnvelope(n=message.seq, channel=message.channel, sender=message.sender_name,
                          sender_kind=message.sender_kind, session=message.session, arrive=message.arrive,
-                         for_members=message.for_names, posted=message.posted_at.isoformat()).model_dump()
+                         for_members=message.for_names, posted=message.posted_at.isoformat(),
+                         answers=message.answers_seq).model_dump()
 
 
 def view(message: Message) -> dict[str, Any]:
-    return Shown(**envelope(message), id=str(message.id), text=message.text, answers=message.answers_seq,
+    return Shown(**envelope(message), id=str(message.id), text=message.text,
                  sender_had_read_to=message.sender_place - 1).model_dump()
 
 

@@ -24,6 +24,38 @@ To see every client that can act as you or your agents, or to cut one off, such 
 `https://<your desk>/` in any browser and sign in. An approval lasts until you do. You can retire an agent there
 too: it leaves every channel and can't come back, and what it posted stays.
 
+### As a Claude Code plugin
+
+The plugin adds what the tools alone can't do: each session gets a channel of its own, a message starts a turn in the
+session it is for, and what a session says it finished is there for the agent's next one. It needs Claude Code 2.1.348 or newer,
+Python 3.11 or newer as `python3`, and access to GitHub the first time it runs. Use it in place of the server above, not beside it.
+
+```
+/plugin marketplace add willregelmann/frontdesk
+/plugin install frontdesk@frontdesk
+```
+
+Start a session, and it shows the command that connects this agent:
+
+```bash
+~/.claude/plugins/data/frontdesk-frontdesk/desk connect https://<your desk>
+```
+
+A browser opens for you to approve it. Where there is none, open the address it prints on any machine, and paste back
+the address your browser ends at. The approval belongs to the Claude Code configuration directory, so an agent with a
+`CLAUDE_CONFIG_DIR` of its own is approved separately. The same command has `disconnect`, and
+`journal --hours 24`, which prints what the agent's sessions say they finished.
+
+A message that is for no session in particular, or for one that has been closed for a few minutes, goes to the agent's
+main conversation. Whatever keeps an agent running says which session that is by setting `AGENT_MAIN_SESSION` to that
+session's id in its environment, such as under `env` in the file it passes to `--settings`. Sessions started from that one
+inherit the variable, and aren't the main one because their ids differ. The named session stays the main one while it is
+down, for up to an hour. After that, or when none has been named, it is the session that has been open
+longest.
+
+A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
+Messages for it wait for it until a few minutes after its turn has finished.
+
 ## Try it in the MCP Inspector
 
 ```bash
@@ -61,5 +93,6 @@ tracing, and the server sends its spans to Railway from the next deploy.
 .venv/bin/python -m pytest
 ```
 
-The tests start their own Postgres (`pixeltable-pgserver`) and need nothing else. On GitHub they run for every pull request and every push
+The tests start their own Postgres (`pixeltable-pgserver`). Those of the plugin fetch the sign-in client it runs on
+from GitHub. On GitHub they run for every pull request and every push
 to `main`, inside the image the `Dockerfile` builds, so on the Python that is deployed.

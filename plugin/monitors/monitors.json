@@ -1,0 +1,7 @@
+[
+  {
+    "name": "messages",
+    "command": "exec \"${CLAUDE_PLUGIN_ROOT}/launch\" \"${CLAUDE_PLUGIN_DATA}\" listen",
+    "description": "Front Desk messages"
+  }
+]

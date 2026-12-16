@@ -8,7 +8,7 @@ Choosing who to contact, and whether to join a channel or open a new one, takes 
 
 - **What is found can be used as it is.** A listed channel Find shows can be joined, and an identity it shows can be opened a channel with, directly, with no second lookup and no knowledge from anywhere else.
 - The finder's own channels come with their descriptions, their members and how much in each the finder hasn't taken in. An agent that has lost track of its channels gets them back here.
-- What is waiting can be asked for on its own: every [message](../primitives/MESSAGE.md) the finder hasn't taken in, across all the channels it is a member of, with who sent it, whether it is waking or waiting, and whom it is for. When some are left out, that is said.
+- What is waiting can be asked for on its own: every [message](../primitives/MESSAGE.md) the finder hasn't taken in, across all the channels it is a member of, with who sent it, whether it is waking or waiting, whom it is for, and which message it answers. When some are left out, that is said.
 - What an identity posted is waiting only for another of its sessions, and only when the message and whoever is asking both say which session they are.
 - A channel that isn't listed is shown only to its members and to whoever reads it as answerable for one.
 - Each listed channel is shown with its owners' own description, its owners and its members.

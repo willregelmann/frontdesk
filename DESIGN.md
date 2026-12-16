@@ -94,6 +94,45 @@ sequenceDiagram
 - The desk only asks GitHub who signed in; it requests no GitHub scopes. When GitHub doesn't answer, the sign-in
   says it couldn't be completed.
 
+## The Claude Code plugin
+
+`plugin/` is [`HOOKS.md`](docs/interfaces/HOOKS.md) for Claude Code. It is a client of the desk like any other: it
+imports nothing from `src`, and runs on the Python of whoever installs it.
+
+- **Three kinds of process, one agent.** Claude Code starts a hook for each moment, an MCP server for the tools, and a
+  monitor that listens. All three are children of the Claude Code process and are given the plugin's data
+  directory, which is in the configuration directory. Everything the agent is at the desk is kept there: its sign-in, and
+  `sessions.db` (`host/sessions.py`), which says whose each message is and what has been taken in. The directory
+  is always passed in and never worked out, because a guess could act as another agent.
+- **The tools are passed through.** Claude Code gives its own sign-in for a remote server to nothing else, so
+  `host/tools.py` offers whatever the desk lists, under the plugin's sign-in. It fills in the arguments only a host knows:
+  the session and what its turn has been shown. Once the desk has done what was asked, nothing that fails here changes
+  what the model is told.
+- **Which session a process runs** is looked up by the process. `/clear` gives the process another session, and
+  only hooks are told.
+- **Waking.** `host/listen.py` holds an event stream for each of the channels that lately reached its session, up to a
+  fixed number, and asks `waiting` from time to time for what has no stream. It prints a line saying who posted where, which starts a turn. The
+  hook at the start of that turn shows the messages, so their words arrive one way only.
+- **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and
+  its turn hasn't finished. `claude -p` has no listener, and any session can lose its own: the agent can stop its background tasks,
+  and Claude Code stops some when memory is short. `/reload-plugins` doesn't bring a listener back. `desk listen` is the
+  same listener, for the Monitor tool to run. Claude Code leaves a monitor running
+  when it is killed, so the listener ends by itself once its parent is gone, and the lock goes with it.
+- **A session that is away.** Sessions are killed, updated and started again, and another one's listener would notice
+  within a second. So `sessions.db` keeps when each was found to be away, and what is for it goes to another only after
+  `BACK_SOON` or, for a named main conversation, `MAIN_BACK` (`host/sessions.py`).
+- **Taking in.** What a turn is shown is recorded once it has been given, and is taken in when the turn finishes. The desk
+  keeps one place in a channel for the agent, and two sessions can take in messages there out of order, so
+  `sessions.db` keeps what was taken in past that place. A prompt that joins a running turn is given nothing, because another hook can refuse
+  it without anyone being told. The listener prints its line again after the turn.
+- **Whose words.** A tool result lists the messages it carries in `_meta.said`, and a prompt marks them with
+  `<said>` (`host/said.py`), so that a program keeping a record of the session can tell the agent's own words, the
+  user's and everyone else's apart. Of a message too long to show whole, the start is in `<excerpt>` instead.
+- **Journal entries** are the posts a session makes in its own channel that answer nothing. `sessions.db` keeps them as
+  they are posted, so starting a session asks the desk for none, and nobody else's post can pass for one.
+- **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
+  `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
+
 ## Running it
 
 Configuration is read from the environment by `app.Config.from_env`:
@@ -149,5 +188,6 @@ The tests run against a real Postgres started by `pixeltable-pgserver`, a fresh 
 the whole server listening on a local port (event streams have to arrive while their request is still open): OAuth sign-in through the real endpoints, then tool calls through the
 SDK's streamable HTTP client with the bearer token it issued. GitHub is the one thing faked, at the
 edge of the process. Each test is named after the behaviour it checks, and a test of an invariant
-says which map file that comes from. `conftest.py` sends spans to an in-memory exporter, so a test can
+says which map file that comes from. The plugin is run as its own files declare it, by a process standing in for
+Claude Code (`claude_code.py`) that is the parent of its hooks, tools and listener. `conftest.py` sends spans to an in-memory exporter, so a test can
 read the spans its requests made.

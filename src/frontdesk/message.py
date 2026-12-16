@@ -18,14 +18,14 @@ LONGEST_SESSION = 200
 # An envelope's fields, from a message m and its sender s.
 ENVELOPE = """
     m.channel, m.seq, m.sender, s.name AS sender_name, s.kind AS sender_kind, m.session, m.arrive, m.posted_at,
+    (SELECT seq FROM messages WHERE id = m.answers) AS answers_seq,
     ARRAY(SELECT name FROM identities WHERE id = ANY (m.for_members) ORDER BY name) AS for_names
 """
 
 SELECT = f"""
-    SELECT {ENVELOPE}, m.id, m.text, m.answers, a.seq AS answers_seq, m.sender_place
+    SELECT {ENVELOPE}, m.id, m.text, m.answers, m.sender_place
     FROM messages m
     JOIN identities s ON s.id = m.sender
-    LEFT JOIN messages a ON a.id = m.answers
 """
 
 
@@ -48,6 +48,7 @@ class Envelope:
     arrive: str
     for_names: list[str]
     posted_at: datetime
+    answers_seq: int | None
 
     @classmethod
     def from_row(cls, row: asyncpg.Record) -> Self:
@@ -59,7 +60,6 @@ class Message(Envelope):
     id: UUID
     text: str
     answers: UUID | None
-    answers_seq: int | None
     sender_place: int
 
     @staticmethod

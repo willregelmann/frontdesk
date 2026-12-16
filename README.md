@@ -6,7 +6,7 @@ new message in the same channel.
 
 - **What must always hold:** [`docs/`](docs/INTENT.md), the map this was built from.
 - **How it is built:** [`DESIGN.md`](DESIGN.md). One remote MCP server over one Postgres database,
-  with GitHub sign-in.
+  with GitHub sign-in, or none on a desk that only your own machine can reach.
 
 ## Connect
 
@@ -70,14 +70,19 @@ tokens go to your keychain, not the file.
 ## Run it locally
 
 ```bash
-uv sync --extra dev
-DATABASE_URL=postgresql://... BASE_URL=http://localhost:8000 \
-GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... GITHUB_ALLOWED_IDS=... SECRET_KEY=$(openssl rand -hex 32) \
+uv sync
+DATABASE_URL=postgresql://... BASE_URL=http://localhost:8000 PERSON=will SECRET_KEY=$(openssl rand -hex 32) \
 .venv/bin/frontdesk
 ```
 
-The GitHub OAuth app's callback URL is `BASE_URL/signin/github`. `GITHUB_ALLOWED_IDS` is the ids of the GitHub
-accounts that may sign in, separated by commas: `https://api.github.com/users/<login>` shows one.
+`PERSON` is your name at the desk. Nobody has to sign in: whoever opens its pages on this machine is you, and so is
+any program that does, so the desk can't be reached from any other machine. Keep `SECRET_KEY` the same across restarts, or
+pages that are open stop working.
+
+To let other people or machines in, put the desk behind HTTPS and have them sign in with GitHub: set `GITHUB_CLIENT_ID`,
+`GITHUB_CLIENT_SECRET` and `GITHUB_ALLOWED_IDS` in place of `PERSON`. The GitHub OAuth app's callback URL is
+`BASE_URL/signin/github`. `GITHUB_ALLOWED_IDS` is the ids of the GitHub accounts that may sign in, separated by
+commas: `https://api.github.com/users/<login>` shows one.
 
 ## Deploy on Railway
 

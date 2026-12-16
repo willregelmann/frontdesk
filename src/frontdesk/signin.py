@@ -1,11 +1,11 @@
-"""Sign-in: a person signs in with GitHub and approves an MCP client (docs/interfaces/SIGN_IN.md).
+"""Sign-in: a person signs in and approves an MCP client (docs/interfaces/SIGN_IN.md).
 
 The desk is the OAuth authorization server its MCP clients use. A client's authorization request
-sends the person here; they sign in with GitHub, choose who the client acts as (themselves, an agent
+sends the person here; they sign in, choose who the client acts as (themselves, an agent
 they answer for, or a new agent they name, which registers it), and the client gets a code for tokens.
 Tokens go to the client's host and are kept here only as hashes. A person who comes to the desk's own
 address signs in the same way, sees and withdraws what they have approved, and retires their agents.
-Only the GitHub accounts the desk lets in can sign in.
+How the desk knows who a person is, is its ``WayIn``: GitHub, or being at the machine the desk runs on.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import hashlib
 import html
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Container, Iterable
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -65,24 +65,64 @@ def _later(lifetime: timedelta) -> datetime:
     return datetime.now(UTC) + lifetime
 
 
-class GitHub(Protocol):
-    """Who GitHub says signed in."""
+class WayIn(Protocol):
+    """How the desk knows who is in front of its pages, and which of them it lets in."""
 
-    def authorize_url(self, state: str, redirect_uri: str) -> str: ...
+    host: str       # the address the desk listens on
+    callback: str   # the desk's page a browser comes back to
 
-    async def user(self, code: str, redirect_uri: str) -> tuple[int, str]:
-        """The GitHub user id and login the code was issued for. Raises Refused when GitHub won't say."""
+    def authorize_url(self, state: str, redirect_uri: str) -> str:
+        """Where to send the browser, which comes back to ``redirect_uri`` with ``state``."""
+
+    async def person(self, pool: asyncpg.Pool, answer: Mapping[str, str], redirect_uri: str) -> Identity:
+        """Whoever the browser came back for. Raises Refused when that isn't settled, or they aren't let in."""
+
+
+class ThisMachine:
+    """Whoever opens the desk's pages on its own machine is its one person. Reaching the desk is all the proof there
+    is, so it can't be reached from anywhere else."""
+
+    host, callback = "127.0.0.1", "/signin/here"
+
+    def __init__(self, name: str, base_url: str):
+        if urlparse(base_url).hostname not in ("localhost", "127.0.0.1"):
+            raise ValueError(f"a desk that signs in whoever is at its machine can't be at {base_url}: use http://localhost")
+        self.name = name
+
+    def authorize_url(self, state: str, redirect_uri: str) -> str:
+        return f"{redirect_uri}?{urlencode({'state': state})}"
+
+    async def person(self, pool: asyncpg.Pool, answer: Mapping[str, str], redirect_uri: str) -> Identity:
+        async with pool.acquire() as db:
+            return await Identity.sign_in_as(db, self.name)
 
 
 class GitHubApp:
-    def __init__(self, client_id: str, client_secret: str, transport: httpx2.AsyncBaseTransport | None = None):
+    """Whoever GitHub says signed in, if their account is one the desk lets in."""
+
+    host, callback = "0.0.0.0", "/signin/github"
+
+    def __init__(self, client_id: str, client_secret: str, allowed: Container[int],
+                 transport: httpx2.AsyncBaseTransport | None = None):
         self.client_id, self.client_secret, self.transport = client_id, client_secret, transport
+        self.allowed = allowed   # the ids of the GitHub accounts that may sign in
 
     def authorize_url(self, state: str, redirect_uri: str) -> str:
         query = urlencode({"client_id": self.client_id, "redirect_uri": redirect_uri, "state": state, "scope": ""})
         return f"https://github.com/login/oauth/authorize?{query}"
 
+    async def person(self, pool: asyncpg.Pool, answer: Mapping[str, str], redirect_uri: str) -> Identity:
+        code = answer.get("code")
+        if not code:
+            raise Refused(f"GitHub didn't sign you in: {answer.get('error', 'no code')}")
+        github_id, login = await self.user(code, redirect_uri)
+        if github_id not in self.allowed:
+            raise Refused(f"the GitHub account {login} isn't one this desk lets in: ask whoever runs it")
+        async with pool.acquire() as db:
+            return await Identity.sign_in(db, github_id, login)
+
     async def user(self, code: str, redirect_uri: str) -> tuple[int, str]:
+        """The GitHub user id and login the code was issued for. Raises Refused when GitHub won't say."""
         try:
             return await self._ask(code, redirect_uri)
         except (httpx2.HTTPError, ValueError) as failure:   # no answer, or one that isn't JSON
@@ -317,12 +357,11 @@ def _called(client: OAuthClientInformationFull) -> str:
 
 
 class Pages:
-    """The pages a person sees: sign in with GitHub, then approve a client, or see what they have approved and the
+    """The pages a person sees: sign in, then approve a client, or see what they have approved and the
     agents they answer for."""
 
-    def __init__(self, approvals: Approvals, github: GitHub, allowed: Container[int], secret: str):
-        self.approvals, self.github = approvals, github
-        self.allowed = allowed   # the ids of the GitHub accounts that may sign in
+    def __init__(self, approvals: Approvals, way_in: WayIn, secret: str):
+        self.approvals, self.way_in = approvals, way_in
         # What the browser carries between pages is signed and runs out, and what is signed for one use is no good
         # for another.
         self._arrivals, self._answers, self._visits = (
@@ -330,13 +369,13 @@ class Pages:
 
     @property
     def _callback(self) -> str:
-        return f"{self.approvals.base_url}/signin/github"
+        return f"{self.approvals.base_url}{self.way_in.callback}"
 
-    def _to_github(self, request: Request, pending: str | None) -> Response:
-        """Sign in with GitHub, to answer a client's pending request or, with none, to see one's approvals. Only the
+    def _sign_in(self, request: Request, pending: str | None) -> Response:
+        """Sign in, to answer a client's pending request or, with none, to see one's approvals. Only the
         browser sent there can finish it, however many sign-ins it has open."""
         browser = request.cookies.get(BROWSER_COOKIE) or secrets.token_urlsafe(24)
-        response = RedirectResponse(self.github.authorize_url(self._arrivals.dumps([browser, pending]), self._callback),
+        response = RedirectResponse(self.way_in.authorize_url(self._arrivals.dumps([browser, pending]), self._callback),
                                     status_code=302)
         # Lax, because GitHub's redirect back comes from another site.
         response.set_cookie(BROWSER_COOKIE, browser, max_age=int(REQUEST_LIFETIME.total_seconds()),
@@ -344,15 +383,15 @@ class Pages:
         return response
 
     async def visit(self, request: Request) -> Response:
-        return self._to_github(request, None)
+        return self._sign_in(request, None)
 
     async def start(self, request: Request) -> Response:
         pending = request.query_params.get("request", "")
         if await self.approvals.request(pending) is None:
             return _failed("that sign-in has expired: start again from your MCP client")
-        return self._to_github(request, pending)
+        return self._sign_in(request, pending)
 
-    async def github_returned(self, request: Request) -> Response:
+    async def returned(self, request: Request) -> Response:
         try:
             browser, pending = _unsealed(self._arrivals, request.query_params.get("state", ""))
             if browser != request.cookies.get(BROWSER_COOKIE):
@@ -360,14 +399,8 @@ class Pages:
             found = None if pending is None else await self.approvals.request(pending)
             if pending is not None and found is None:
                 raise Refused("that sign-in has expired: start again from your MCP client")
-            code = request.query_params.get("code")
-            if not code:
-                raise Refused(f"GitHub didn't sign you in: {request.query_params.get('error', 'no code')}")
-            github_id, login = await self.github.user(code, self._callback)
-            if github_id not in self.allowed:
-                raise Refused(f"the GitHub account {login} isn't one this desk lets in: ask whoever runs it")
+            person = await self.way_in.person(self.approvals.pool, request.query_params, self._callback)
             async with self.approvals.pool.acquire() as db:
-                person = await Identity.sign_in(db, github_id, login)
                 if found is None:
                     return await self._home(db, self._visits.dumps(str(person.id)), person)
                 return self._approval_page(pending, found[0], person, await person.agents(db))

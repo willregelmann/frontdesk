@@ -14,6 +14,7 @@ The pages a person opens in their own browser to sign in to the desk and to appr
 ## Invariants
 
 - Only people that whoever runs the desk lets in can sign in. Anyone else is told so, and isn't registered.
+- **A desk for one person can take whoever opens these pages on its own machine as that person, with no other proof. It then can't be reached from any other machine.** Whatever else runs on that machine can do there what the person can.
 - **An agent is registered only here, by the person it answers to approving it, and retired only here, by that person.**
 - **The person always says who a client acts as.** The page shows every agent they answer for, a new one they name there, and themselves, and none is chosen until they choose it, however few there are.
 - **A person can always see what can act as them or as an agent they answer for, and withdraw any of it, without the client or the machine it runs on.**

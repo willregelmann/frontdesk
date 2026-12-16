@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Container
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -25,16 +24,14 @@ from starlette.responses import PlainTextResponse
 from frontdesk import store, telemetry, tools
 from frontdesk.deliver import Arrivals
 from frontdesk.events import Events
-from frontdesk.signin import SCOPE, Approvals, GitHub, GitHubApp, Pages
+from frontdesk.signin import SCOPE, Approvals, GitHubApp, Pages, ThisMachine, WayIn
 
 
 @dataclass(frozen=True)
 class Config:
     database_url: str
     base_url: str
-    github_client_id: str
-    github_client_secret: str
-    github_allowed_ids: frozenset[int]
+    way_in: WayIn
     secret_key: str
     port: int = 8000
     traces_endpoint: str | None = None
@@ -42,17 +39,24 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        return cls(database_url=os.environ["DATABASE_URL"], base_url=os.environ["BASE_URL"].rstrip("/"),
-                   github_client_id=os.environ["GITHUB_CLIENT_ID"],
-                   github_client_secret=os.environ["GITHUB_CLIENT_SECRET"],
-                   github_allowed_ids=frozenset(int(id) for id in os.environ["GITHUB_ALLOWED_IDS"].split(",")),
+        base_url = os.environ["BASE_URL"].rstrip("/")
+        return cls(database_url=os.environ["DATABASE_URL"], base_url=base_url, way_in=_way_in(base_url),
                    secret_key=os.environ["SECRET_KEY"], port=int(os.environ.get("PORT", "8000")),
                    traces_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
                    version=os.environ.get("OTEL_SERVICE_VERSION"))
 
 
-def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, allowed: Container[int],
-               secret_key: str) -> Starlette:
+def _way_in(base_url: str) -> WayIn:
+    person, client_id = os.environ.get("PERSON"), os.environ.get("GITHUB_CLIENT_ID")
+    if bool(person) == bool(client_id):
+        raise SystemExit("set either PERSON, for a desk only this machine can reach, or GITHUB_CLIENT_ID")
+    if person:
+        return ThisMachine(person, base_url)
+    return GitHubApp(client_id, os.environ["GITHUB_CLIENT_SECRET"],
+                     frozenset(int(id) for id in os.environ["GITHUB_ALLOWED_IDS"].split(",")))
+
+
+def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str) -> Starlette:
     resource = f"{base_url}/mcp"
     approvals = Approvals(pool, base_url, resource)
     auth = AuthSettings(issuer_url=base_url, resource_server_url=resource, validate_token_resource=True,
@@ -64,10 +68,10 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, allowed: Conta
                        extensions=[Events(pool, arrivals, approvals)], middleware=[telemetry.Refusals()],
                        lifespan=arrivals.running)
     tools.register(server, pool, approvals)
-    pages = Pages(approvals, github, allowed, secret_key)
+    pages = Pages(approvals, way_in, secret_key)
     server.custom_route("/", ["GET"])(pages.visit)
     server.custom_route("/signin", ["GET"])(pages.start)
-    server.custom_route("/signin/github", ["GET"])(pages.github_returned)
+    server.custom_route(way_in.callback, ["GET"])(pages.returned)
     server.custom_route("/signin/approve", ["POST"])(pages.decide)
     server.custom_route("/signin/withdraw", ["POST"])(pages.withdraw)
     server.custom_route("/signin/retire", ["POST"])(pages.retire)
@@ -96,9 +100,8 @@ async def serve(config: Config) -> None:
     if config.traces_endpoint:
         telemetry.start_tracing(OTLPSpanExporter(), config.version)
     pool = await store.connect(config.database_url)
-    app = create_app(pool, config.base_url, GitHubApp(config.github_client_id, config.github_client_secret),
-                     config.github_allowed_ids, config.secret_key)
-    await listen(app, "0.0.0.0", config.port).serve()
+    app = create_app(pool, config.base_url, config.way_in, config.secret_key)
+    await listen(app, config.way_in.host, config.port).serve()
 
 
 def main() -> None:

@@ -2,7 +2,7 @@
 
 The moments a host gives the desk, where the host runs an agent and lets the desk plug into it. In Hermes something is always running, and it can start a session by itself. In Claude Code an agent exists only while a session is open, and something else may keep one open for it. It is a layer over the [tools](TOOLS.md): a host does for the agent what the agent could do with the tools itself.
 
-Each session has a [channel](../primitives/CHANNEL.md) of its own, and follows any other it was the last to open, join or post in. One session is the agent's main conversation. Whatever keeps an agent running says which. When nothing says, it is the session that has been open longest, of those where a message can start a turn. A session is open for as long as the program running it is, whether or not a message can start a turn in it.
+Each session has a [channel](../primitives/CHANNEL.md) of its own, and follows any other it was the last to open, join or post in. A session is open while a message can start a turn in it, or a turn is in progress in it. One session is the agent's main conversation. Whatever keeps an agent running names it, by its id. When no open session is the one named, it is the session that has been open longest, of those where a message can start a turn.
 
 A session's own channel is also its journal. An entry says what the session did, why, and where the result is. The agent's other sessions and the person it answers to read it there like any other [message](../primitives/MESSAGE.md).
 
@@ -15,6 +15,7 @@ A session's own channel is also its journal. An entry says what the session did,
 | A turn finishes | What the turn was shown is taken in, and the agent's place moves past whatever no session is still to take in |
 | A turn fails | Nothing it was shown is taken in. What should have started it may start another, after a wait that grows for as long as turns go on failing |
 | A session is shortened or resumed | It still has the same channel, and follows the same ones |
+| A session is cleared | It ends, and another starts, with a channel of its own and nothing of the first one's |
 | A session is rolled back | It reads again from its earlier place |
 | A session ends | Until it is resumed, its channels reach the main conversation. The channels are unchanged |
 
@@ -39,6 +40,7 @@ A session's own channel is also its journal. An entry says what the session did,
 - A session is told who sent each message, in which channel and under which number, and never that the person at its keyboard said it.
 - Every message a session posts says which session it is from, so one session of an agent can wake another and never itself. What a message says about its session counts only when the desk verified that it is from this agent.
 - **Agents never keep each other going without end.** A strictly limited number of waking messages from agents in a channel start turns until a person posts there or a day passes. More of them wait for the session's next turn. The session is told when that begins.
+- A session in which no message can start a turn any more is told so when a turn begins, with what would put it right.
 - A session is told once when the desk no longer accepts the agent's sign-in, and the desk isn't asked again until a person has approved another.
 - A session that nobody has used for months can be forgotten. Its channel stays, and it is given another if it is resumed.
 - A session is never run in two places at once.

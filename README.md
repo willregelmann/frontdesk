@@ -47,11 +47,12 @@ the address your browser ends at. The approval belongs to the Claude Code config
 `journal --hours 24`, which prints what the agent's sessions say they finished.
 
 A message that is for no open session goes to the agent's main conversation. Whatever keeps an agent running says which
-session that is by setting `AGENT_MAIN_SESSION=1` in that session's environment, such as under `env` in the file it
-passes to `--settings`. When nothing does, it is the session that has been open longest.
+session that is by setting `AGENT_MAIN_SESSION` to that session's id in its environment, such as under `env` in the file
+it passes to `--settings`. Sessions started from that one inherit the variable, and aren't the main one because their
+ids differ. While no open session has that id, it is the session that has been open longest.
 
 A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
-While it runs, messages for it wait for it.
+Until its turn finishes, messages for it wait for it.
 
 ## Try it in the MCP Inspector
 

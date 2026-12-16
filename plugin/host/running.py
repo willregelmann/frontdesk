@@ -1,6 +1,6 @@
 """Which Claude Code processes are running. Each has the plugin's tools beside it, whatever kind of session it runs, and
-a listener when a message can start a turn in it. Both end when it does, however it ends, and each holds a lock on a
-file named after it until then.
+a listener while a message can start a turn in it. Neither outlives it, however it ends, and each holds a lock on a file
+named after it for as long as it runs.
 """
 
 from __future__ import annotations

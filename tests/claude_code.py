@@ -83,11 +83,16 @@ class Tools:
             return self.answers.pop(id)["result"]
 
 
-def monitor(environment: dict) -> None:
-    [declared] = json.loads((plugin / "monitors/monitors.json").read_text())
-    for line in subprocess.Popen(["/bin/sh", "-c", substituted(declared["command"])], text=True, env=environment,
-                                 stdout=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout:
-        say(line=line.strip())
+def monitor(command: str, environment: dict) -> subprocess.Popen:
+    """Run a command in the background, and pass on each line it prints."""
+    def hear() -> None:
+        for line in running.stdout:
+            say(line=line.strip())
+
+    running = subprocess.Popen(["/bin/sh", "-c", command], text=True, env=environment, stdout=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+    threading.Thread(target=hear, daemon=True).start()
+    return running
 
 
 def main() -> None:
@@ -96,7 +101,8 @@ def main() -> None:
     started = session.hook("SessionStart", source=order["source"])
     tools = Tools(session.environment)
     if order["interactive"]:
-        threading.Thread(target=monitor, args=(session.hook_environment,), daemon=True).start()
+        [declared] = json.loads((plugin / "monitors/monitors.json").read_text())
+        monitoring = monitor(substituted(declared["command"]), session.hook_environment)
     say(answer=started)
     for line in sys.stdin:
         order = json.loads(line)
@@ -110,6 +116,11 @@ def main() -> None:
                 answer = session.hook("Stop", prompt_id=turn)
             case "fail":
                 answer = session.hook("StopFailure", prompt_id=turn, error="server_error")
+            case "stop the monitor":
+                monitoring.kill()
+                answer = {"stopped": monitoring.wait()}
+            case "monitor":
+                answer = {"process": monitor(order["command"], session.hook_environment).pid}
             case "clear":
                 session.hook("SessionEnd", reason="clear")
                 session = Session(str(uuid.uuid4()))

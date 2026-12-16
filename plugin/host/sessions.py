@@ -1,11 +1,13 @@
 """What the agent keeps about its own sessions on this machine. One database in the plugin's data directory, shared by
 every process of every session.
 
-- A session is open while the Claude Code process it runs in is running.
+- A session is open while a message can start a turn in it, or a turn is in progress in it.
 - Each session has its own channel. Any other channel is followed by the session that last opened it, joined it or
   posted in it.
 - A message that answers one a session posted is for that session while it is open. Any other is for the session its
   channel belongs to or is followed by, while that one is open, and otherwise for the main conversation.
+- The main conversation is the open session that is named as it. When none is, it is the one open longest of those a
+  message can start a turn in.
 - A message is taken in by the one session it is for. The desk keeps one place in a channel for the whole agent, and it
   moves past what nobody is still to take in. What has been taken in ahead of it is kept here.
 """
@@ -27,16 +29,19 @@ from host.running import LISTENER, TOOLS, Running
 KEPT = 90 * 24 * 3600                       # seconds a session is remembered after its last turn began
 RETRY_FIRST, RETRY_LONGEST = 10, 30 * 60    # seconds before messages ring again after failed turns: doubling, and the most
 
+STARTING = 20                               # seconds a session's listener has to start in, when it has one
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent (name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     process INTEGER UNIQUE,               -- the Claude Code process it runs in, until it is known to have ended
-    main INTEGER NOT NULL,                -- whether it was started as the agent's main conversation
+    main INTEGER NOT NULL,                -- whether it is named as the agent's main conversation
     began REAL NOT NULL,                  -- when that process began to run it
     used REAL NOT NULL,                   -- when its last turn began
     channel TEXT UNIQUE,                  -- its own
     turn TEXT,                            -- the last to begin in it
+    in_turn INTEGER NOT NULL DEFAULT 0,   -- whether that one is in progress
     finished INTEGER NOT NULL DEFAULT 0,  -- how many of its turns have
     failed INTEGER NOT NULL DEFAULT 0,    -- how many have failed since one finished
     again REAL NOT NULL DEFAULT 0,        -- when a message may next start a turn, after one failed
@@ -62,7 +67,7 @@ CREATE TABLE IF NOT EXISTS taken (        -- what has been taken in, where the d
 @dataclass(frozen=True)
 class Session:
     id: str          # what it is called in Claude Code, and the label it posts under
-    main: bool
+    began: float     # when its process began to run it
     channel: str | None
     finished: int    # how many of its turns have
     failed: int      # how many have failed since one finished
@@ -151,14 +156,19 @@ class Sessions:
                 "INSERT INTO sessions (id, process, main, began, used) VALUES (?1, ?2, ?3, ?4, ?4) "
                 "ON CONFLICT (id) DO UPDATE SET process = ?2, main = ?3, used = ?4, "
                 "began = CASE WHEN process = ?2 THEN began ELSE ?4 END", (id, process, main, time.time()))
+        return self.session(id)
+
+    def session(self, id: str) -> Session:
         return self._one("id = ?", id)
 
-    def ended(self, id: str) -> None:
+    def ended(self, id: str, process: int) -> None:
+        """A process is done with a session, which another may be running by now."""
         with self._changing():
-            self._ended(id)
+            for [running] in self._rows("SELECT id FROM sessions WHERE id = ? AND process = ?", id, process):
+                self._ended(running)
 
     def _ended(self, id: str) -> None:
-        self._db.execute("UPDATE sessions SET process = NULL WHERE id = ?", (id,))
+        self._db.execute("UPDATE sessions SET process = NULL, in_turn = 0 WHERE id = ?", (id,))
         self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
 
     def forget_old(self) -> None:
@@ -178,19 +188,24 @@ class Sessions:
         return self._one("process = ?", process)
 
     def _one(self, where: str, *values: object) -> Session | None:
-        found = self._rows("SELECT id, main, channel, finished, failed, again, finished - entered_after FROM sessions "
+        found = self._rows("SELECT id, began, channel, finished, failed, again, finished - entered_after FROM sessions "
                            f"WHERE {where}", *values)
-        return next((Session(id, bool(main), *rest) for id, main, *rest in found), None)
+        return next((Session(*row) for row in found), None)
 
     def _present(self) -> _Present:
-        """The main conversation is, of the open sessions that a message can start a turn in, the one open longest.
-        Once any session has been started as the main conversation, only one that was can be it."""
-        sessions = self._rows("SELECT id, process, main = (SELECT max(main) FROM sessions) FROM sessions "
-                              "WHERE process IS NOT NULL ORDER BY began")
-        wakes = [(id, may_be_main) for id, process, may_be_main in sessions if self.running.has(process, LISTENER)]
-        return _Present(open=frozenset({id for id, _ in wakes} |
-                                       {id for id, process, _ in sessions if self.running.has(process, TOOLS)}),
-                        main=next((id for id, may_be_main in wakes if may_be_main), None))
+        sessions = self._rows("SELECT id, process, began, in_turn, main FROM sessions WHERE process IS NOT NULL "
+                              "ORDER BY began")
+        listening = [id for id, process, *_ in sessions if self.running.has(process, LISTENER)]
+        # The tools are looked for because a process that was killed never says that its turn is over.
+        others = [id for id, process, began, in_turn, _ in sessions
+                  if (in_turn or self.can_be_woken(process, began)) and self.running.has(process, TOOLS)]
+        named = [id for id, *_, main in sessions if main and id in {*listening, *others}]
+        return _Present(open=frozenset([*listening, *others]), main=next(iter([*named, *listening]), None))
+
+    def can_be_woken(self, process: int, began: float) -> bool:
+        """Whether a message can start a turn in the session a Claude Code process began to run then, or may be able to
+        once its listener has started."""
+        return self.running.has(process, LISTENER) or time.time() - began < STARTING
 
     # -- channels -------------------------------------------------------------------------------------
 
@@ -214,7 +229,7 @@ class Sessions:
     def main(self) -> Session | None:
         """The main conversation, while one is open."""
         main = self._present().main
-        return self._one("id = ?", main) if main else None
+        return self.session(main) if main else None
 
     def is_own(self, channel: str) -> bool:
         """Whether a channel belongs to a session."""
@@ -281,7 +296,7 @@ class Sessions:
         """Whatever an earlier turn was shown and didn't finish with is shown again. False when ``turn`` had begun
         already."""
         with self._changing():
-            began = self._db.execute("UPDATE sessions SET turn = ?2, used = ?3 WHERE id = ?1 AND turn IS NOT ?2",
+            began = self._db.execute("UPDATE sessions SET turn = ?2, in_turn = 1, used = ?3 WHERE id = ?1 AND turn IS NOT ?2",
                                      (id, turn, time.time())).rowcount
             if began:
                 self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
@@ -297,13 +312,14 @@ class Sessions:
         with self._changing():
             self._db.execute("INSERT OR IGNORE INTO taken SELECT channel, n FROM shown WHERE session = ?", (id,))
             self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
-            self._db.execute("UPDATE sessions SET finished = finished + 1, failed = 0, again = 0 WHERE id = ?", (id,))
+            self._db.execute("UPDATE sessions SET finished = finished + 1, failed = 0, again = 0, in_turn = 0 WHERE id = ?",
+                             (id,))
 
     def turn_failed(self, id: str) -> None:
         """Nothing the turn was shown is taken in. It rings again, later each time, for as long as turns go on failing."""
         with self._changing():
             self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
-            self._db.execute("UPDATE sessions SET failed = failed + 1, again = ? + min(?, ? * (1 << min(failed, 20))) "
+            self._db.execute("UPDATE sessions SET in_turn = 0, failed = failed + 1, again = ? + min(?, ? * (1 << min(failed, 20))) "
                              "WHERE id = ?", (time.time(), RETRY_LONGEST, RETRY_FIRST, id))
 
     def taken(self) -> dict[str, set[int]]:

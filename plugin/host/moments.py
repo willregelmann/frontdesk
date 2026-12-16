@@ -17,7 +17,7 @@ from host.desk import Refused
 from host.host import PAGE, WAKINGS, Host, Message, by_person
 from host.sessions import Key, Session
 
-MAIN = "AGENT_MAIN_SESSION"    # set by whatever runs the agent, for the session that is its main conversation
+MAIN = "AGENT_MAIN_SESSION"    # where whatever runs the agent gives the id of the session that is its main conversation
 MOST_SHOWN = 6_000             # characters of messages: Claude Code takes at most 10,000 of anything from one hook
 LONGEST_SHOWN = 4_000          # characters of one message
 RECENT = 3 * 24 * 3600         # seconds
@@ -56,7 +56,12 @@ def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:
     try:
         if session.channel is None:
             parts.append(_introduction(host, session, moment["cwd"]))
-            session = _running(host, moment)
+            session = host.sessions.session(session.id)
+        if not host.sessions.can_be_woken(_process(), session.began):
+            parts.append("Front Desk: nothing is listening for messages to this session, so none can start a turn in it. "
+                         "Between its turns, what comes in its channels goes to the main conversation when one is listening, "
+                         "and otherwise waits for its next turn. Restarting the session brings the listener back. So does "
+                         f"the Monitor tool, for as long as it may run, with the command: exec {host.put_command()} listen")
         if session.unentered:
             parts.append(f"Journal: turns finished since this session's last entry in {session.channel}: "
                          f"{session.unentered}. {_ENTRY}")
@@ -83,7 +88,7 @@ def _turn_fails(host: Host, moment: dict[str, Any], _give: Give) -> None:
 
 
 def _session_ends(host: Host, moment: dict[str, Any], _give: Give) -> None:
-    host.sessions.ended(moment["session_id"])
+    host.sessions.ended(moment["session_id"], _process())
 
 
 _HANDLERS = {"SessionStart": _session_starts, "UserPromptSubmit": _turn_begins, "Stop": _turn_finishes,
@@ -94,9 +99,14 @@ def _context(moment: dict[str, Any], text: str) -> dict[str, Any]:
     return {"hookSpecificOutput": {"hookEventName": moment["hook_event_name"], "additionalContext": text}}
 
 
+def _process() -> int:
+    """The Claude Code process this is a moment in."""
+    return int(os.environ["CLAUDE_PID"])
+
+
 def _running(host: Host, moment: dict[str, Any]) -> Session:
     """The session this is a moment in. A plugin that was added to a running session has missed its start."""
-    return host.sessions.began(moment["session_id"], int(os.environ["CLAUDE_PID"]), bool(os.environ.get(MAIN)))
+    return host.sessions.began(moment["session_id"], _process(), os.environ.get(MAIN) == moment["session_id"])
 
 
 # -- what a session is told ---------------------------------------------------------------------------
@@ -129,10 +139,14 @@ def _own_channel(host: Host, session: Session, cwd: str) -> str:
     agent answers to is a member of."""
     if session.channel and host.is_open(session.channel):
         return session.channel
-    what = "The main conversation" if session.main else "A session"
-    channel = host.desk("open", members=[host.answers_to] if host.answers_to else [],
-                        description=f"{what} of {host.agent}, in {Path(cwd).name}: its messages and its journal")["channel"]
-    host.sessions.own(session.id, channel)
+    with host.alone("opening"):
+        # A session that is started again at once can have another hook doing this, left over from its first start.
+        channel = host.sessions.session(session.id).channel
+        if channel == session.channel:
+            channel = host.desk("open", members=[host.answers_to] if host.answers_to else [],
+                                description=f"A session of {host.agent}, in {Path(cwd).name}: its messages and its journal"
+                                )["channel"]
+            host.sessions.own(session.id, channel)
     return channel
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import fcntl
 import os
 import shlex
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,13 @@ class Host:
         new.replace(command)
         return shlex.quote(str(command))
 
+    @contextmanager
+    def alone(self, what: str) -> Iterator[None]:
+        """Do something while no other process of this agent's does it."""
+        with (self.data / what).open("a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+
     def _named(self, waiting: dict[str, Any]) -> str:
         self.sessions.belong_to(waiting["you"])
         return waiting["you"]
@@ -67,9 +76,8 @@ class Host:
     def move_places(self, id: str) -> None:
         """Move the desk's place in each channel where something has been taken in, to the first message that a session
         is still to take in. Session ``id``, which asks, is open."""
-        with (self.data / "moving").open("a") as alone:
+        with self.alone("moving"):
             # The desk puts a place wherever it is told, so one worked out before another session moved it would undo that.
-            fcntl.flock(alone, fcntl.LOCK_EX)
             for channel, taken in self.sessions.taken().items():
                 try:
                     place = self._first_left(id, channel, taken)

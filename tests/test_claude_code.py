@@ -104,12 +104,15 @@ class Agent:
         ours = {name: value for name, value in os.environ.items() if not name.startswith("CLAUDE")}
         return {**ours, **({"http_proxy": self.network.address, "no_proxy": ""} if self.network else {})}
 
-    async def opens(self, session: str | None = None, *, interactive: bool = True, main: bool = False) -> tuple[Open, str]:
-        """Start a session, or resume one by its id. Returns it and what it was told at its start."""
+    async def opens(self, session: str | None = None, *, interactive: bool = True, main: bool = False,
+                    parent: Open | None = None) -> tuple[Open, str]:
+        """Start a session, or resume one by its id: as the agent's main conversation, or from within ``parent``, which
+        is. Returns it and what it was told at its start."""
         resumed, session = session is not None, session or str(uuid.uuid4())
+        named = session if main else parent and parent.session
         process = await asyncio.create_subprocess_exec(
             sys.executable, STAND_IN, PLUGIN, self.data, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            limit=2**24, start_new_session=True, env={**self._environment, **({"AGENT_MAIN_SESSION": "1"} if main else {})})
+            limit=2**24, start_new_session=True, env={**self._environment, **({"AGENT_MAIN_SESSION": named} if named else {})})
         opened = Open(process, session)
         self.opened.append(opened)
         told = await opened.order(session=session, source="resume" if resumed else "startup", interactive=interactive)
@@ -658,6 +661,7 @@ async def test_a_session_nothing_can_wake_is_open_until_it_ends(desk, agent):
     await headless.turn_begins()
     channel = body(await headless.call("open", members=["will"]))["channel"]
     await headless.call("post", channel=channel, text="which one?")
+    await asyncio.sleep(21)    # longer than a listener has to start in
     async with acting(desk, "will", 7) as will:
         await will("post", channel=channel, text="the second")
         assert "the second" not in await main.turn()
@@ -754,3 +758,94 @@ async def test_a_session_is_told_how_to_reach_another_and_when_a_post_reaches_no
 
     assert own_channel(told_main) in line
     assert len(heard["content"]) == 1 and own_channel(told_main) in unheard["content"][1]["text"]
+
+
+async def test_a_session_that_lost_its_listener_says_so_and_what_comes_for_it_goes_to_one_that_has_one(desk, agent):
+    ash = await agent("ash")
+    session, told = await ash.opens()
+    assert "nothing is listening" not in await session.turn()
+    await session.order(do="stop the monitor")
+    await asyncio.sleep(21)    # longer than a listener has to start in
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="with no other session open")
+        shown = await session.turn()
+        listening, _told = await ash.opens()
+        await will("post", channel=own_channel(told), text="with another")
+        assert await listening.woken(within=30) and "with another" in await listening.turn()
+
+        [command] = re.findall("exec .* listen", shown)
+        await session.order(do="monitor", command=command)
+        await will("post", channel=own_channel(told), text="once it listens again")
+        assert await session.woken(within=30)
+
+    assert "nothing is listening" in shown and "with no other session open" in shown
+    again = await session.turn()
+    assert "once it listens again" in again and "with another" not in again and "nothing is listening" not in again
+
+
+async def test_a_session_started_from_the_main_conversation_isnt_the_main_one(desk, agent):
+    ash = await agent("ash")
+    main, _told = await ash.opens(main=True)
+    child, _told = await ash.opens(parent=main)
+    await main.ends()
+    main, _told = await ash.opens(main.session, main=True)    # so the child has been open longest
+
+    async with acting(desk, "will", 7) as will:
+        fresh = (await will("open", members=["will/ash"]))["channel"]
+        await will("post", channel=fresh, text="for the main conversation")
+
+    assert await main.woken() and "for the main conversation" in await main.turn()
+    assert "for the main conversation" not in await child.turn()
+
+
+async def test_what_was_for_the_main_conversation_before_it_was_cleared_reaches_the_session_open_longest(desk, agent):
+    ash = await agent("ash")
+    main, told = await ash.opens(main=True)
+    await main.turn_begins()
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="just before")
+        cleared = await main.order(do="clear")
+        assert "just before" not in cleared["context"]
+        side, _told = await ash.opens()
+        await will("post", channel=own_channel(told), text="just after")
+        assert await main.woken() and await side.woken(NOT_SOON) is None
+        shown = await main.shown_within_a_few_turns("just after")
+
+    assert "just before" in shown and "just after" in shown
+    assert own_channel(cleared["context"]) != own_channel(told)
+
+    await main.ends()
+    again, _told = await ash.opens(cleared["session"], main=True)
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="once it is named")
+    assert await again.woken() and "once it is named" in await again.turn()
+
+
+async def test_a_session_started_twice_in_quick_succession_has_one_channel(desk, agent, network):
+    ash = await agent("ash")
+    ash.network = network
+    network.rule = lambda what, _arguments: time.sleep(3) if what == "open" else None
+    session = str(uuid.uuid4())
+
+    starting = asyncio.create_task(ash.opens(session))
+    while not network.count("open"):
+        await asyncio.sleep(0.05)
+    await ash.opened[0].killed()    # with its first hook still at work
+    starting.cancel()
+    again, told = await ash.opens(session, main=True)
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="hello")
+        assert await again.woken()
+        assert network.count("open") == 1
+
+
+async def test_a_message_posted_before_a_session_has_a_listener_or_a_turn_is_for_that_session(desk, agent):
+    ash = await agent("ash")
+    main, _told = await ash.opens(main=True)
+    starting, told = await ash.opens(interactive=False)
+
+    await main.call("post", channel=own_channel(told), text="welcome")
+
+    assert [words for _by, _id, words in marks(await starting.turn())] == ["welcome"]

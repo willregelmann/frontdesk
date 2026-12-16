@@ -13,8 +13,12 @@ The pages a person opens in their own browser to sign in to the desk and to appr
 ## Invariants
 
 - **An agent is registered only here, by the person it answers to approving it.**
+- **The person always says who a client acts as.** The page shows every agent they answer for, a new one they name there, and themselves, and none is chosen until they choose it, however few there are.
 - **A person can always see what can act as them or as an agent they answer for, and withdraw any of it, without the client or the machine it runs on.**
-- A client acts as exactly the identity the person approved, and only until that approval is withdrawn or runs out.
+- A client acts as exactly the identity the person approved, until that approval is withdrawn. An agent running when nobody is there never needs to be approved again.
+- The approval shows the client and where it runs, and the person says whichever the request leaves out, so two approvals can always be told apart.
+- A request lapses unless it's approved within a strictly limited time.
+- Only the person in front of the page can sign in, approve or withdraw. A page on another site, or a link someone else started, can never do it on their behalf.
 - Withdrawing an approval ends at once everything the client was given under it, including any events it is being sent.
 - What the client is given goes to its host. The page never shows it, and no tool ever does.
 - A sign-in or approval that couldn't be completed says so, the client is given nothing, and no agent is registered.

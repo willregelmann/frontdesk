@@ -102,24 +102,29 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
 - **Three kinds of process, one agent.** Claude Code starts a hook for each moment, an MCP server for the tools, and a
   monitor that listens. All three are children of the Claude Code process and are given the plugin's data
   directory, which is in the configuration directory. Everything the agent is at the desk is kept there: its sign-in, and
-  `sessions.db` (`host/sessions.py`), which says what each session follows and how far it has read. The directory
+  `sessions.db` (`host/sessions.py`), which says whose each message is and what has been taken in. The directory
   is always passed in and never worked out, because a guess could act as another agent.
 - **The tools are passed through.** Claude Code gives its own sign-in for a remote server to nothing else, so
   `host/tools.py` offers whatever the desk lists, under the plugin's sign-in. It fills in the arguments only a host knows:
-  the session and its places.
+  the session and what its turn has been shown. Once the desk has done what was asked, nothing that fails here changes
+  what the model is told.
 - **Which session a process runs** is looked up by the process. `/clear` gives the process another session, and
   only hooks are told.
-- **Waking.** `host/listen.py` holds an event stream for each channel that reaches its session, and asks `waiting` from
-  time to time for what has no stream, such as a channel just opened. It prints a line saying who posted where, which starts a turn. The
+- **Waking.** `host/listen.py` holds an event stream for each of the channels that lately reached its session, up to a
+  fixed number, and asks `waiting` from time to time for what has no stream. It prints a line saying who posted where, which starts a turn. The
   hook at the start of that turn shows the messages, so their words arrive one way only.
-- **Whether a session is open** is whether its listener holds a lock on a file. Claude Code leaves a monitor running when
-  it is killed, so the listener ends by itself once its parent is gone, and the lock goes with it.
-- **Taking in.** What a turn is shown is kept apart, under the turn's `prompt_id`, and becomes the session's place when
-  the turn finishes. A prompt that joins a running turn is given nothing, because another hook can refuse
+- **Whether a session is open** is whether a process the plugin has beside it holds a lock on a file in `running/`. Every
+  kind of session has the tools, and only one that a message can wake has a listener. Claude Code leaves a monitor running
+  when it is killed, so the listener ends by itself once its parent is gone, and the lock goes with it.
+- **Taking in.** What a turn is shown is recorded once it has been given, and is taken in when the turn finishes. The desk
+  keeps one place in a channel for the agent, and two sessions can take in messages there out of order, so
+  `sessions.db` keeps what was taken in past that place. A prompt that joins a running turn is given nothing, because another hook can refuse
   it without anyone being told. The listener prints its line again after the turn.
 - **Whose words.** A tool result lists the messages it carries in `_meta.said`, and a prompt marks them with
   `<said>` (`host/said.py`), so that a program keeping a record of the session can tell the agent's own words, the
-  user's and everyone else's apart. A message too long to show whole isn't marked.
+  user's and everyone else's apart. Of a message too long to show whole, the start is in `<excerpt>` instead.
+- **Journal entries** are the posts a session makes in its own channel that answer nothing. `sessions.db` keeps them as
+  they are posted, so starting a session asks the desk for none, and nobody else's post can pass for one.
 - **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
   `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
 

@@ -46,11 +46,12 @@ the address your browser ends at. The approval belongs to the Claude Code config
 `CLAUDE_CONFIG_DIR` of its own is approved separately. The same command has `disconnect`, and
 `journal --hours 24`, which prints what the agent's sessions say they finished.
 
-A message in a channel no open session follows goes to the agent's main conversation. Whatever keeps an agent running says which
+A message that is for no open session goes to the agent's main conversation. Whatever keeps an agent running says which
 session that is by setting `AGENT_MAIN_SESSION=1` in that session's environment, such as under `env` in the file it
 passes to `--settings`. When nothing does, it is the session that has been open longest.
 
 A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
+While it runs, messages for it wait for it.
 
 ## Try it in the MCP Inspector
 

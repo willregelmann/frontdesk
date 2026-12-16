@@ -10,27 +10,18 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from http.client import HTTPException, HTTPResponse
-from typing import Any
+from typing import IO, Any
 
 from machine_signin import NotSignedIn, SignIn, Unreachable
 
 PROTOCOL = "2026-07-28"
 EVENTS = "io.modelcontextprotocol/events"
-NOT_FOUND, UNSUPPORTED = -32023, -32026
 TIMEOUT = 15
 QUIET = 75   # seconds a stream may say nothing: the desk sends a heartbeat at least every 60
 
 
 class Refused(Exception):
     """The desk answered, and said no."""
-
-    def __init__(self, text: str, code: int | None = None) -> None:
-        super().__init__(text)
-        self.code = code
-
-
-class Gone(Refused):
-    """There is nothing more to come from that channel: it is closed, or no longer this agent's to read."""
 
 
 class Desk:
@@ -40,34 +31,32 @@ class Desk:
     def __call__(self, tool: str, **arguments: Any) -> dict[str, Any]:
         """What a tool returned. Raises Refused when it failed."""
         result = self.request("tools/call", {"name": tool, "arguments": arguments})
-        text = result["content"][0]["text"]
         if result.get("isError"):
-            raise Refused(text)
-        return json.loads(text)
+            raise Refused(result["content"][0]["text"])
+        return body(result)
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         with self._open(method, params, TIMEOUT) as response:
-            return self._result(json.load(response))
+            return self._result(_read(response))
 
-    def arrivals(self, channel: str) -> Iterator[None]:
-        """Yields once the desk is listening to a channel, and again for each message posted there. Raises Gone when
-        nothing more will come."""
+    def arrivals(self, channel: str) -> Iterator[bool]:
+        """Yields each time the desk says anything about a channel, at least every QUIET seconds: whether a message may have
+        arrived there. One may have once the desk begins to listen, and has with each message. Raises Refused when the
+        desk won't say more."""
         with self._open("events/stream", {"name": "channel.message", "arguments": {"channel": channel}},
                         QUIET) as response:
             if response.headers.get_content_type() == "application/json":
-                self._result(json.load(response))   # no stream was opened, and this says why
+                self._result(_read(response))   # no stream was opened, and this says why
                 return
             try:
                 for line in response:
                     if not line.startswith(b"data:"):
                         continue
                     frame = json.loads(line[5:])
-                    match frame.get("method"):
-                        case "notifications/events/active" | "notifications/events/event":
-                            yield
-                        case "notifications/events/terminated":
-                            raise self._said_no(frame["params"]["error"])
-            except (OSError, HTTPException) as lost:
+                    if frame.get("method") == "notifications/events/terminated":
+                        raise Refused(frame["params"]["error"]["message"])
+                    yield frame.get("method") in ("notifications/events/active", "notifications/events/event")
+            except (OSError, HTTPException, ValueError) as lost:
                 raise Unreachable(f"the stream of {channel} was lost ({lost})") from lost
 
     def _open(self, method: str, params: dict[str, Any], timeout: float) -> HTTPResponse:
@@ -105,16 +94,26 @@ class Desk:
         if refusal.code == 401:
             return NotSignedIn("the desk no longer accepts this agent's sign-in")
         try:
-            return self._said_no(json.load(refusal)["error"])
-        except (ValueError, KeyError, TypeError):
+            return Refused(_read(refusal)["error"]["message"])
+        except (Unreachable, KeyError, TypeError):
             return Unreachable(f"the desk couldn't answer ({refusal.code} {refusal.reason})")
 
-    def _result(self, reply: dict[str, Any]) -> dict[str, Any]:
-        if "error" in reply:
-            raise self._said_no(reply["error"])
-        return reply["result"]
+    def _result(self, reply: Any) -> dict[str, Any]:
+        match reply:
+            case {"error": {"message": why}}:
+                raise Refused(why)
+            case {"result": {**result}}:
+                return result
+        raise Unreachable("the desk's answer made no sense")
 
-    @staticmethod
-    def _said_no(error: dict[str, Any]) -> Refused:
-        kind = Gone if error["code"] in (NOT_FOUND, UNSUPPORTED) else Refused
-        return kind(error["message"], error["code"])
+
+def body(result: dict[str, Any]) -> dict[str, Any]:
+    """What a tool's result says."""
+    return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+
+def _read(response: IO[bytes]) -> Any:
+    try:
+        return json.load(response)
+    except (OSError, HTTPException, ValueError) as lost:
+        raise Unreachable(f"the desk's answer was cut off ({lost})") from lost

@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from argparse import Namespace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from machine_signin import SignInError
 
-from host import journal as journal_
 from host import moments
 from host import tools as tools_
 from host.desk import Refused
@@ -21,9 +21,7 @@ APPROVAL = 900   # seconds a person has to approve
 
 
 def hook(asked: Namespace) -> None:
-    given = moments.handle(Host(asked.data), json.load(sys.stdin))
-    if given:
-        print(json.dumps(given))
+    moments.handle(Host(asked.data), json.load(sys.stdin), lambda given: print(json.dumps(given), flush=True))
 
 
 def tools(asked: Namespace) -> None:
@@ -56,12 +54,6 @@ def disconnect(asked: Namespace) -> str | None:
     return None
 
 
-def journal(asked: Namespace) -> str | None:
-    since = datetime.now(UTC) - timedelta(hours=asked.hours)
-    try:
-        entries = journal_.entries(Host(asked.data), since)
-    except (SignInError, Refused) as failure:
-        return f"Front Desk: {failure}"
-    for entry in entries:
-        print(f"{moments.when(entry)}, {entry['channel']} message {entry['n']}:\n{entry['text']}\n")
-    return None
+def journal(asked: Namespace) -> None:
+    for entry in Host(asked.data).sessions.entries(time.time() - asked.hours * 3600):
+        print(f"{moments.when(datetime.fromtimestamp(entry.made, UTC))}, {entry.channel} message {entry.n}:\n{entry.text}\n")

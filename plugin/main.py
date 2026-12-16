@@ -11,6 +11,7 @@ DATA is the plugin's data directory for one agent. Everything the agent is at th
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +31,7 @@ def main() -> None:
     journal.add_argument("--hours", type=float, default=24, help="how far back to look (default: 24)")
     asked = parser.parse_args()
 
+    os.umask(0o077)   # what is kept includes a sign-in and the words of messages
     asked.data.mkdir(parents=True, exist_ok=True)
     try:
         requirements.provide(asked.data)

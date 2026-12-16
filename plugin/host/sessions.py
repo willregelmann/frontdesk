@@ -1,46 +1,60 @@
-"""What the agent keeps about its own sessions on this machine: the channels each one follows, and how far each has
-read in them. One database in the plugin's data directory, shared by every process of every session.
+"""What the agent keeps about its own sessions on this machine. One database in the plugin's data directory, shared by
+every process of every session.
 
-Each session has its own channel, and follows it for good. Any other channel is followed by the session that last
-opened it, joined it or posted in it. A message goes to the session that follows its channel while that session is
-listening, and otherwise to the main conversation.
+- A session is open while the Claude Code process it runs in is running.
+- Each session has its own channel. Any other channel is followed by the session that last opened it, joined it or
+  posted in it.
+- A message that answers one a session posted is for that session while it is open. Any other is for the session its
+  channel belongs to or is followed by, while that one is open, and otherwise for the main conversation.
+- A message is taken in by the one session it is for. The desk keeps one place in a channel for the whole agent, and it
+  moves past what nobody is still to take in. What has been taken in ahead of it is kept here.
 """
 
 from __future__ import annotations
 
-import fcntl
+import json
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import Any
+
+from host.running import LISTENER, TOOLS, Running
+
+KEPT = 90 * 24 * 3600                       # seconds a session is remembered after its last turn began
+RETRY_FIRST, RETRY_LONGEST = 10, 30 * 60    # seconds before messages ring again after failed turns: doubling, and the most
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent (name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
-    process INTEGER UNIQUE,               -- the Claude Code process it runs in
+    process INTEGER UNIQUE,               -- the Claude Code process it runs in, until it is known to have ended
     main INTEGER NOT NULL,                -- whether it was started as the agent's main conversation
-    began REAL NOT NULL,
+    began REAL NOT NULL,                  -- when that process began to run it
+    used REAL NOT NULL,                   -- when its last turn began
     channel TEXT UNIQUE,                  -- its own
     turn TEXT,                            -- the last to begin in it
     finished INTEGER NOT NULL DEFAULT 0,  -- how many of its turns have
-    entered REAL,                         -- when it last wrote in its journal
-    entered_after INTEGER NOT NULL DEFAULT 0   -- how many had finished by then
+    failed INTEGER NOT NULL DEFAULT 0,    -- how many have failed since one finished
+    again REAL NOT NULL DEFAULT 0,        -- when a message may next start a turn, after one failed
+    entered_after INTEGER NOT NULL DEFAULT 0   -- how many had finished when it last wrote in its journal
 );
 CREATE TABLE IF NOT EXISTS followed (     -- channels that are no session's own
     channel TEXT PRIMARY KEY, session TEXT NOT NULL, used REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS places (       -- the next message a session hasn't taken in, by channel
-    session TEXT NOT NULL, channel TEXT NOT NULL, place INTEGER NOT NULL,
-    told INTEGER NOT NULL DEFAULT 0,      -- the place the desk was last given
-    PRIMARY KEY (session, channel)
+CREATE TABLE IF NOT EXISTS posts (        -- what sessions have posted
+    channel TEXT NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, made REAL NOT NULL,
+    entry TEXT,                           -- what it says, when it is an entry in the session's journal
+    PRIMARY KEY (channel, n)
 );
-CREATE TABLE IF NOT EXISTS shown (        -- the place each will have once the turn in progress has finished
-    session TEXT NOT NULL, channel TEXT NOT NULL, next INTEGER NOT NULL, PRIMARY KEY (session, channel)
+CREATE TABLE IF NOT EXISTS shown (        -- what the turn in progress was given
+    session TEXT NOT NULL, channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, channel, n)
+);
+CREATE TABLE IF NOT EXISTS taken (        -- what has been taken in, where the desk's place isn't past it yet
+    channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (channel, n)
 );
 """
 
@@ -51,13 +65,41 @@ class Session:
     main: bool
     channel: str | None
     finished: int    # how many of its turns have
-    unentered: int   # how many of those since it last wrote in its journal
+    failed: int      # how many have failed since one finished
+    again: float     # when a message may next start a turn in it
+    unentered: int   # how many turns have finished since it last wrote in its journal
+
+
+Message = dict[str, Any]    # as the desk gives it
+
+
+@dataclass(frozen=True)
+class Entry:
+    channel: str
+    n: int
+    made: float
+    text: str
+
+
+Key = tuple[str, int]    # a message: its channel, and its number there
+
+
+@dataclass(frozen=True)
+class _Route:
+    by: str | None    # the session that posted the message, when one of this agent's did
+    to: str | None    # the one it is for, when there is one open for it
+
+
+@dataclass(frozen=True)
+class _Present:
+    """Who there is now for a message to go to."""
+    open: frozenset[str]
+    main: str | None
 
 
 class Sessions:
     def __init__(self, data: Path) -> None:
-        self._listening = data / "listening"
-        self._listening.mkdir(parents=True, exist_ok=True)
+        self.running = Running(data)
         self._db = sqlite3.connect(data / "sessions.db", timeout=10, isolation_level=None, check_same_thread=False)
         self._alone = threading.RLock()
         with self._changing():
@@ -92,9 +134,9 @@ class Sessions:
         if name == self.agent:
             return
         with self._changing():
-            for table in ("agent", "followed", "places", "shown"):
+            for table in ("agent", "followed", "posts", "shown", "taken"):
                 self._db.execute(f"DELETE FROM {table}")
-            self._db.execute("UPDATE sessions SET channel = NULL, entered = NULL, entered_after = finished")
+            self._db.execute("UPDATE sessions SET channel = NULL, entered_after = finished")
             self._db.execute("INSERT INTO agent VALUES (?)", (name,))
 
     # -- sessions -------------------------------------------------------------------------------------
@@ -103,50 +145,52 @@ class Sessions:
         """A session is running in ``process``. One that was in the middle of a turn in another process died there, so
         what that turn was shown was never taken in."""
         with self._changing():
-            self._db.execute("DELETE FROM shown WHERE session = ? AND NOT EXISTS ("
-                             "SELECT 1 FROM sessions WHERE id = session AND process = ?)", (id, process))
-            self._db.execute("UPDATE sessions SET process = NULL WHERE process = ?", (process,))
-            self._db.execute("INSERT INTO sessions (id, process, main, began) VALUES (?, ?, ?, ?) ON CONFLICT (id) "
-                             "DO UPDATE SET process = excluded.process, main = excluded.main",
-                             (id, process, main, time.time()))
+            for [other] in self._rows("SELECT id FROM sessions WHERE (process = ?2) <> (id = ?1)", id, process):
+                self._ended(other)
+            self._db.execute(
+                "INSERT INTO sessions (id, process, main, began, used) VALUES (?1, ?2, ?3, ?4, ?4) "
+                "ON CONFLICT (id) DO UPDATE SET process = ?2, main = ?3, used = ?4, "
+                "began = CASE WHEN process = ?2 THEN began ELSE ?4 END", (id, process, main, time.time()))
         return self._one("id = ?", id)
 
     def ended(self, id: str) -> None:
         with self._changing():
-            self._db.execute("UPDATE sessions SET process = NULL WHERE id = ?", (id,))
+            self._ended(id)
+
+    def _ended(self, id: str) -> None:
+        self._db.execute("UPDATE sessions SET process = NULL WHERE id = ?", (id,))
+        self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+
+    def forget_old(self) -> None:
+        """Let go of what nothing has used for KEPT. A message in a channel that no session has any more goes to the main
+        conversation, and a session resumed after that is given another channel."""
+        self.running.forget_ended()
+        open, before = json.dumps([*self._present().open]), time.time() - KEPT
+        with self._changing():
+            self._db.execute("DELETE FROM sessions WHERE used < ? AND id NOT IN (SELECT value FROM json_each(?))",
+                             (before, open))
+            self._db.execute("DELETE FROM followed WHERE used < ? OR session NOT IN (SELECT id FROM sessions)", (before,))
+            self._db.execute("DELETE FROM shown WHERE session NOT IN (SELECT id FROM sessions)")
+            self._db.execute("DELETE FROM posts WHERE made < ?", (before,))
 
     def running_in(self, process: int) -> Session | None:
         """The session a Claude Code process is running now. It changes during the process's life, as with /clear."""
         return self._one("process = ?", process)
 
     def _one(self, where: str, *values: object) -> Session | None:
-        found = self._rows("SELECT id, main, channel, finished, finished - entered_after FROM sessions "
+        found = self._rows("SELECT id, main, channel, finished, failed, again, finished - entered_after FROM sessions "
                            f"WHERE {where}", *values)
         return next((Session(id, bool(main), *rest) for id, main, *rest in found), None)
 
-    @contextmanager
-    def listening_for(self, id: str) -> Iterator[bool]:
-        """Hold that session ``id`` is listening, until the block or this process ends. False when another process
-        already does."""
-        with self._listening.joinpath(id).open("a") as held:
-            yield _lock(held, fcntl.LOCK_EX)
-
-    def _is_listening(self, id: str) -> bool:
-        if not self._rows("SELECT 1 FROM sessions WHERE id = ? AND process IS NOT NULL", id):
-            return False    # it has ended, though what listened for it may not have noticed yet
-        try:
-            with self._listening.joinpath(id).open() as held:
-                return not _lock(held, fcntl.LOCK_SH)
-        except FileNotFoundError:
-            return False
-
-    @property
-    def _main(self) -> str | None:
-        """The main conversation: of the sessions listening, the one that began first. Once any session has been
-        started as the main conversation, only one that was can be it."""
-        running = self._rows("SELECT id FROM sessions WHERE process IS NOT NULL "
-                             "AND main = (SELECT max(main) FROM sessions) ORDER BY began")
-        return next((id for [id] in running if self._is_listening(id)), None)
+    def _present(self) -> _Present:
+        """The main conversation is, of the open sessions that a message can start a turn in, the one open longest.
+        Once any session has been started as the main conversation, only one that was can be it."""
+        sessions = self._rows("SELECT id, process, main = (SELECT max(main) FROM sessions) FROM sessions "
+                              "WHERE process IS NOT NULL ORDER BY began")
+        wakes = [(id, may_be_main) for id, process, may_be_main in sessions if self.running.has(process, LISTENER)]
+        return _Present(open=frozenset({id for id, _ in wakes} |
+                                       {id for id, process, _ in sessions if self.running.has(process, TOOLS)}),
+                        main=next((id for id, may_be_main in wakes if may_be_main), None))
 
     # -- channels -------------------------------------------------------------------------------------
 
@@ -154,114 +198,146 @@ class Sessions:
         """Give a session the channel just opened for it."""
         with self._changing():
             self._db.execute("UPDATE sessions SET channel = ? WHERE id = ?", (channel, id))
-            self._db.execute("INSERT INTO places (session, channel, place) VALUES (?, ?, 1)", (id, channel))
 
-    def use(self, id: str, channel: str, place: int | None = None) -> None:
-        """A session opened a channel, joined it or posted in it, and so follows it unless it is a session's own. Its
-        ``place`` there is the one the desk keeps, when it isn't given."""
+    def use(self, id: str, channel: str) -> None:
+        """A session opened a channel, joined it or posted in it, and so follows it unless it is a session's own."""
         with self._changing():
-            follower = self._follower(channel)
-            if self._one("channel = ?", channel):
-                return
-            self._db.execute("INSERT OR REPLACE INTO followed VALUES (?, ?, ?)", (channel, id, time.time()))
-            if follower != id:
-                self._db.execute("DELETE FROM places WHERE channel = ?", (channel,))
-            if place is not None:
-                self._db.execute("INSERT OR IGNORE INTO places (session, channel, place) VALUES (?, ?, ?)",
-                                 (id, channel, place))
+            self._db.execute("INSERT OR REPLACE INTO followed SELECT ?1, ?2, ?3 "
+                             "WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE channel = ?1)", (channel, id, time.time()))
 
     def drop(self, channel: str) -> None:
         """Nothing more will come from this channel."""
         with self._changing():
             self._db.execute("UPDATE sessions SET channel = NULL WHERE channel = ?", (channel,))
-            for table in ("followed", "places", "shown"):
-                self._db.execute(f"DELETE FROM {table} WHERE channel = ?", (channel,))
+            self._db.execute("DELETE FROM followed WHERE channel = ?", (channel,))
 
-    def _follower(self, channel: str) -> str | None:
-        return next((id for [id] in self._rows(
-            "SELECT id FROM sessions WHERE channel = ?1 UNION ALL SELECT session FROM followed WHERE channel = ?1",
-            channel)), None)
+    def main(self) -> Session | None:
+        """The main conversation, while one is open."""
+        main = self._present().main
+        return self._one("id = ?", main) if main else None
 
-    def goes_to(self, id: str, channel: str) -> bool:
-        """Whether a message in this channel is for session ``id`` to be shown."""
-        follower = self._follower(channel)
-        return follower == id or (self._main == id and not (follower and self._is_listening(follower)))
+    def is_own(self, channel: str) -> bool:
+        """Whether a channel belongs to a session."""
+        return bool(self._rows("SELECT 1 FROM sessions WHERE channel = ?", channel))
+
+    # -- whose a message is ----------------------------------------------------------------------------
+
+    def _routes(self, id: str, messages: Iterable[Message]) -> dict[Key, _Route]:
+        """Session ``id``, which asks, is open."""
+        messages, present = list(messages), self._present()
+        here = present.open | {id}
+        posted = {(channel, n): session for channel, n, session in self._rows(
+            "SELECT channel, n, session FROM posts WHERE (channel, n) IN "
+            "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))",
+            json.dumps([(m["channel"], n) for m in messages for n in (m["n"], m["answers"])]))}
+        has = dict(self._rows(
+            "SELECT channel, session FROM (SELECT channel, id AS session FROM sessions UNION ALL "
+            "SELECT channel, session FROM followed) WHERE channel IN (SELECT value FROM json_each(?))",
+            json.dumps([*{m["channel"] for m in messages}])))
+        routes = {}
+        for m in messages:
+            channel = m["channel"]
+            by, asked = (posted.get((channel, n)) for n in (m["n"], m["answers"]))
+            routes[channel, m["n"]] = _Route(by, next(
+                (s for s in (asked, has.get(channel)) if s in here and not (s == asked == by)), present.main))
+        return routes
+
+    def is_for(self, id: str, messages: Iterable[Message]) -> set[Key]:
+        """Those of these messages that session ``id`` is to take in."""
+        return {key for key, route in self._routes(id, messages).items() if route.to == id != route.by}
+
+    def is_for_nobody(self, id: str, messages: Iterable[Message]) -> set[Key]:
+        """Those of these messages that would only go to the session that posted them."""
+        return {key for key, route in self._routes(id, messages).items() if route.by and route.to == route.by}
+
+    def to_give(self, id: str, messages: Iterable[Message]) -> list[Message]:
+        """Those of these messages that session ``id`` is to take in and no turn has been given."""
+        messages = list(messages)
+        mine, present = self.is_for(id, messages), self._present()
+        given = set(self._rows(
+            "SELECT channel, n FROM taken UNION SELECT channel, n FROM shown "
+            "WHERE session = ?1 OR session IN (SELECT value FROM json_each(?2))", id, json.dumps([*present.open])))
+        return [m for m in messages if (m["channel"], m["n"]) in mine - given]
 
     def going_to(self, id: str, most: int) -> list[str]:
-        """The channels a session is to be shown messages from, of those any session follows: its own, then the
-        ``most`` recently used."""
-        channels = self._rows("SELECT channel FROM sessions WHERE id = ?1 AND channel IS NOT NULL UNION ALL "
-                              "SELECT channel FROM (SELECT channel, used FROM followed UNION ALL "
-                              "SELECT channel, began FROM sessions WHERE id <> ?1 AND channel IS NOT NULL "
-                              "ORDER BY used DESC)", id)
-        mine = (channel for [channel] in channels if self.goes_to(id, channel))
-        return [channel for channel, _ in zip(mine, range(most), strict=False)]
+        """The channels that a message for session ``id``, which is open, can come in: its own, then the ``most``
+        recently used that it follows or has posted in, or that are the main conversation's to look after."""
+        present = self._present()
+        return [channel for [channel] in self._rows(
+            "SELECT channel FROM (SELECT channel, id AS session, used, id = ?1 AS own FROM sessions "
+            "WHERE channel IS NOT NULL UNION ALL SELECT channel, session, used, 0 FROM followed UNION ALL "
+            "SELECT channel, session, made, 0 FROM posts WHERE session = ?1) "
+            "WHERE session = ?1 OR (?2 AND session NOT IN (SELECT value FROM json_each(?3))) "
+            "GROUP BY channel ORDER BY max(own) DESC, max(used) DESC LIMIT ?4",
+            id, present.main == id, json.dumps([*present.open]), most)]
 
-    # -- how far each has read ------------------------------------------------------------------------
+    # -- what has been taken in -------------------------------------------------------------------------
 
-    def places(self, id: str) -> dict[str, int]:
-        return dict(self._rows("SELECT channel, place FROM places WHERE session = ?", id))
-
-    def reached(self, id: str, channel: str) -> int | None:
-        """The next message a session hasn't been given, in the turn in progress or before. None when only the desk
-        knows."""
-        return next((n for [n] in self._rows(
-            "SELECT next FROM shown WHERE session = ?1 AND channel = ?2 UNION ALL "
-            "SELECT place FROM places WHERE session = ?1 AND channel = ?2", id, channel)), None)
+    def given_to(self, id: str) -> dict[str, int]:
+        """The number past the last message the turn in progress was given, by channel."""
+        return dict(self._rows("SELECT channel, max(n) + 1 FROM shown WHERE session = ? GROUP BY channel", id))
 
     def turn_began(self, id: str, turn: str) -> bool:
         """Whatever an earlier turn was shown and didn't finish with is shown again. False when ``turn`` had begun
         already."""
         with self._changing():
-            began = self._db.execute("UPDATE sessions SET turn = ?2 WHERE id = ?1 AND turn IS NOT ?2", (id, turn)).rowcount
+            began = self._db.execute("UPDATE sessions SET turn = ?2, used = ?3 WHERE id = ?1 AND turn IS NOT ?2",
+                                     (id, turn, time.time())).rowcount
             if began:
                 self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
         return bool(began)
 
-    def was_shown(self, id: str, channel: str, next: int) -> None:
-        """The turn in progress was given everything in a channel before ``next``."""
+    def was_shown(self, id: str, messages: Iterable[Key]) -> None:
+        """The turn in progress was given these."""
         with self._changing():
-            self._db.execute("INSERT INTO shown VALUES (?, ?, ?) ON CONFLICT (session, channel) "
-                             "DO UPDATE SET next = max(next, excluded.next)", (id, channel, next))
+            self._db.executemany("INSERT OR IGNORE INTO shown VALUES (?, ?, ?)", [(id, *key) for key in messages])
 
     def turn_finished(self, id: str) -> None:
         """What the turn was shown is taken in."""
         with self._changing():
-            self._db.execute("INSERT INTO places (session, channel, place) SELECT session, channel, next FROM shown "
-                             "WHERE session = ? ON CONFLICT (session, channel) "
-                             "DO UPDATE SET place = max(place, excluded.place)", (id,))
+            self._db.execute("INSERT OR IGNORE INTO taken SELECT channel, n FROM shown WHERE session = ?", (id,))
             self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
-            self._db.execute("UPDATE sessions SET finished = finished + 1 WHERE id = ?", (id,))
+            self._db.execute("UPDATE sessions SET finished = finished + 1, failed = 0, again = 0 WHERE id = ?", (id,))
 
-    def untold(self, id: str) -> list[tuple[str, int]]:
-        """The places the desk hasn't been given yet, in the channels that go to this session."""
-        return [(channel, place) for channel, place in self._rows(
-            "SELECT channel, place FROM places WHERE session = ? AND place > max(told, 1)", id)
-            if self.goes_to(id, channel)]
-
-    def told(self, id: str, channel: str, place: int) -> None:
-        """The desk has a session's place. In a channel another session follows, that is the only place to keep."""
+    def turn_failed(self, id: str) -> None:
+        """Nothing the turn was shown is taken in. It rings again, later each time, for as long as turns go on failing."""
         with self._changing():
-            self._db.execute("UPDATE places SET told = ? WHERE session = ? AND channel = ?", (place, id, channel))
-            if self._follower(channel) != id:
-                self._db.execute("DELETE FROM places WHERE session = ? AND channel = ?", (id, channel))
+            self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+            self._db.execute("UPDATE sessions SET failed = failed + 1, again = ? + min(?, ? * (1 << min(failed, 20))) "
+                             "WHERE id = ?", (time.time(), RETRY_LONGEST, RETRY_FIRST, id))
 
-    # -- journals -------------------------------------------------------------------------------------
+    def taken(self) -> dict[str, set[int]]:
+        """What has been taken in, by channel, that the desk's place isn't known to be past."""
+        found: dict[str, set[int]] = {}
+        for channel, n in self._rows("SELECT channel, n FROM taken"):
+            found.setdefault(channel, set()).add(n)
+        return found
 
-    def entered(self, id: str) -> None:
-        """A session wrote in its journal."""
+    def passed(self, channel: str, place: int | None) -> None:
+        """The desk's place in a channel is ``place``, or there is none any more."""
         with self._changing():
-            self._db.execute("UPDATE sessions SET entered = ?, entered_after = finished WHERE id = ?", (time.time(), id))
+            self._db.execute("DELETE FROM taken WHERE channel = ?1 AND (?2 IS NULL OR n < ?2)", (channel, place))
 
-    def journals(self, since: float) -> list[tuple[str, str]]:
-        """Each session with an entry since then and its channel, the latest first."""
-        return self._rows("SELECT id, channel FROM sessions WHERE entered >= ? AND channel IS NOT NULL "
-                          "ORDER BY entered DESC", since)
+    # -- what sessions have posted ----------------------------------------------------------------------
 
-
-def _lock(file: IO, how: int) -> bool:
-    try:
-        fcntl.flock(file, how | fcntl.LOCK_NB)
-        return True
-    except BlockingIOError:
+    def posted(self, id: str, message: Message, entry: str | None) -> bool:
+        """A session posted this, and so follows its channel. ``entry`` is what it says, when it is one in the session's
+        journal. Returns whether any session is to take it in."""
+        channel, n = message["channel"], message["n"]
+        with self._changing():
+            self._db.execute("INSERT OR IGNORE INTO posts VALUES (?, ?, ?, ?, ?)", (channel, n, id, time.time(), entry))
+            if entry is not None:
+                self._db.execute("UPDATE sessions SET entered_after = finished WHERE id = ?", (id,))
+        self.use(id, channel)
+        if not self.is_for_nobody(id, [message]):
+            return True
+        with self._changing():
+            self._db.execute("INSERT OR IGNORE INTO taken VALUES (?, ?)", (channel, n))
         return False
+
+    def entries(self, since: float, besides: str = "", most: int = -1) -> list[Entry]:
+        """What sessions other than ``besides`` have written in their journals since then, oldest first: the latest
+        ``most``, or all."""
+        found = self._rows("SELECT channel, n, made, entry FROM posts WHERE entry IS NOT NULL AND made >= ? "
+                           "AND session <> ? ORDER BY made DESC LIMIT ?", since, besides, most)
+        return [Entry(*row) for row in reversed(found)]

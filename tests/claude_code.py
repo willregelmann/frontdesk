@@ -108,6 +108,8 @@ def main() -> None:
                 answer = session.hook("UserPromptSubmit", prompt=order["text"], prompt_id=turn)
             case "finish":
                 answer = session.hook("Stop", prompt_id=turn)
+            case "fail":
+                answer = session.hook("StopFailure", prompt_id=turn, error="server_error")
             case "clear":
                 session.hook("SessionEnd", reason="clear")
                 session = Session(str(uuid.uuid4()))

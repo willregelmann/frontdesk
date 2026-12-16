@@ -12,15 +12,16 @@ import json
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TextIO
 
 from machine_signin import SignInError
 
-from host import said
-from host.desk import Refused
+from host.desk import Refused, body
 from host.host import Host
-from host.journal import name
+from host.running import TOOLS
+from host.said import carry, entry, name
 from host.sessions import Session
 
 RETRY_EVERY = 5   # seconds between tries at a desk that couldn't be reached, or that this agent isn't signed in to
@@ -34,11 +35,17 @@ class Tools:
         self._offered: dict[str, dict[str, Any]] = {}    # each tool's arguments, by its name
 
     def serve(self, requests: TextIO) -> None:
+        threading.Thread(target=self._be_beside, daemon=True).start()
         with ThreadPoolExecutor() as pool:
             for line in requests:
                 request = json.loads(line)
                 if "id" in request and "method" in request:
                     pool.submit(self._answer, request)
+
+    def _be_beside(self) -> None:
+        while (held := self.host.sessions.running.beside(self.process, TOOLS)) is None:
+            time.sleep(0.05)
+        self._held = held
 
     def _answer(self, request: dict[str, Any]) -> None:
         handler = {"initialize": self._initialize, "ping": lambda _: {}, "tools/list": self._list,
@@ -95,49 +102,48 @@ class Tools:
         except (SignInError, Refused) as failure:
             return _failed(f"Front Desk: {failure}")
         if not result.get("isError"):
-            self._returned(session, tool, arguments, result)
+            try:
+                self._returned(session, tool, arguments, result)
+            except Exception:
+                traceback.print_exc()   # the desk has done what was asked, whatever goes wrong here afterwards
         return result
 
     def _completed(self, session: Session, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """The arguments, with those the desk takes for a session that keeps its own places."""
-        taken = self._offered.get(tool, {})
-        kept = {"session": session.id, "places": self.host.sessions.places(session.id), "keep_place": True}
+        taken, given = self._offered.get(tool, {}), self.host.sessions.given_to(session.id)
+        kept = {"session": session.id, "places": given, "keep_place": True}
         arguments = {**arguments, **{name: value for name, value in kept.items() if name in taken}}
         if "keep_place" in taken and arguments.get("start") is None and arguments.get("since") is None:
-            arguments["start"] = self.host.sessions.reached(session.id, arguments.get("channel", ""))
+            arguments["start"] = given.get(arguments.get("channel"))
         return arguments
 
     # -- what a result means for the session ----------------------------------------------------------
 
     def _returned(self, session: Session, tool: str, arguments: dict[str, Any], result: dict[str, Any]) -> None:
         """Every result passes here on its way to the model."""
-        body = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+        sessions, agent, said = self.host.sessions, self.host.agent, body(result)
         match tool:
             case "open":
-                self.host.sessions.use(session.id, body["channel"], place=1)
+                sessions.use(session.id, said["channel"])
             case "join":
-                self.host.sessions.use(session.id, body["joined"])
+                sessions.use(session.id, said["joined"])
+            case "leave":
+                sessions.drop(said["left"])
             case "post":
-                self._posted(session, arguments, body)
-                said.carry(result, [said.entry(name(body), self.host.agent, self.host.agent, arguments["text"])])
+                carry(result, [entry(name(said["channel"], said["n"]), agent, agent, arguments["text"])])
+                self._posted(session, arguments, said, result)
             case "read":
-                self._read(session, body)
-                said.carry(result, [said.entry(name(m), m["from"], self.host.agent, m["text"]) for m in body["messages"]])
+                carry(result, [entry(name(said["channel"], m["n"]), m["from"], agent, m["text"]) for m in said["messages"]])
+                sessions.was_shown(session.id, sessions.is_for(session.id, said["messages"]))
 
-    def _posted(self, session: Session, arguments: dict[str, Any], posted: dict[str, Any]) -> None:
-        channel = posted["channel"]
-        self.host.sessions.use(session.id, channel)
-        if self.host.reached(session, channel) == posted["n"]:
-            self.host.sessions.was_shown(session.id, channel, posted["n"] + 1)
-        if channel == session.channel and arguments.get("answers") is None:
-            self.host.sessions.entered(session.id)
-
-    def _read(self, session: Session, page: dict[str, Any]) -> None:
-        """A read that leaves nothing out from where the session had got to has shown it what it returned."""
-        channel, messages = page["channel"], page["messages"]
-        if messages and self.host.sessions.goes_to(session.id, channel) and (
-                messages[0]["n"] <= self.host.reached(session, channel)):
-            self.host.sessions.was_shown(session.id, channel, page["next"])
+    def _posted(self, session: Session, arguments: dict[str, Any], posted: dict[str, Any], result: dict[str, Any]) -> None:
+        sessions, channel, answers = self.host.sessions, posted["channel"], arguments.get("answers")
+        message = {"channel": channel, "n": posted["n"], "answers": answers}
+        is_entry = channel == session.channel and answers is None
+        given = sessions.posted(session.id, message, arguments["text"] if is_entry else None)
+        if not given and answers is None and sessions.is_own(channel) and arguments.get("arrive") != "wait":
+            result["content"].append({"type": "text", "text": "No other session of this agent is given that message. "
+                                                              + self.host.reaching_others(session)})
 
 
 def _failed(text: str) -> dict[str, Any]:

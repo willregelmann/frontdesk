@@ -70,6 +70,7 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, allowed: Conta
     server.custom_route("/signin/github", ["GET"])(pages.github_returned)
     server.custom_route("/signin/approve", ["POST"])(pages.decide)
     server.custom_route("/signin/withdraw", ["POST"])(pages.withdraw)
+    server.custom_route("/signin/retire", ["POST"])(pages.retire)
 
     async def health(request: Request) -> PlainTextResponse:
         await pool.fetchval("SELECT 1")

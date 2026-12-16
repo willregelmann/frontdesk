@@ -140,8 +140,13 @@ class Desk:
 
     async def withdraw(self, page: httpx2.Response, *approvals: str) -> httpx2.Response:
         """The person ticks these approvals on the page and withdraws them."""
-        [visit] = re.findall(r'<input type="hidden" name="visit" value="([^"]*)"', page.text)
+        visit, *_ = re.findall(r'<input type="hidden" name="visit" value="([^"]*)"', page.text)
         return await self.http.post("/signin/withdraw", data={"visit": visit, "approval": list(approvals)})
+
+    async def retire(self, page: httpx2.Response, agent: str) -> httpx2.Response:
+        """The person chooses the agent with this id on their page and retires it."""
+        visit, *_ = re.findall(r'<input type="hidden" name="visit" value="([^"]*)"', page.text)
+        return await self.http.post("/signin/retire", data={"visit": visit, "agent": agent})
 
     async def decide(self, page: httpx2.Response, act_as: str = "self", new_name: str = "",
                      decision: str = "approve", **changed: str) -> httpx2.Response:

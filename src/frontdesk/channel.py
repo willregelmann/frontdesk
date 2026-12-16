@@ -69,7 +69,7 @@ class Channel:
             raise Refused("a channel's description can't contain NUL or half of a surrogate pair")
         everyone = {identity.id: identity for identity in [by, *others]}
         id = "ch_" + secrets.token_hex(6)
-        async with db.transaction():
+        async with Identity.staying(db, everyone.values()):
             await db.execute("INSERT INTO channels (id, description, listed, opened_by) VALUES ($1, $2, $3, $4)",
                              id, description, listed, by.id)
             await db.executemany("INSERT INTO members (channel, identity, owner) VALUES ($1, $2, true)",
@@ -143,14 +143,14 @@ class Channel:
     @classmethod
     async def invite(cls, db: asyncpg.Connection, by: Identity, id: str, who: Identity) -> None:
         """Any member can invite someone, and being invited makes them a member at once."""
-        async with cls._changing(db, by, id) as channel:
+        async with Identity.staying(db, [who]), cls._changing(db, by, id) as channel:
             channel._refuse_unless_member("invite")
             channel._refuse_if_closed()
             await cls._add(db, id, who)
 
     @classmethod
     async def join(cls, db: asyncpg.Connection, who: Identity, id: str) -> None:
-        async with cls._changing(db, who, id) as channel:
+        async with Identity.staying(db, [who]), cls._changing(db, who, id) as channel:
             channel._refuse_if_closed()
             if not channel.listed and not channel._is_member:
                 raise Refused(f"{id} isn't listed: a member has to invite you")
@@ -179,6 +179,14 @@ class Channel:
             await db.execute(
                 "UPDATE channels SET closed_at = now() WHERE id = $1 AND closed_at IS NULL "
                 "AND NOT EXISTS (SELECT 1 FROM members WHERE channel = $1 AND left_at IS NULL)", id)
+
+    @classmethod
+    async def leave_all(cls, db: asyncpg.Connection, who: Identity) -> None:
+        """Leave every channel, always in the same order, so that two identities leaving at once never wait on each
+        other."""
+        for row in await db.fetch(
+                "SELECT channel FROM members WHERE identity = $1 AND left_at IS NULL ORDER BY channel", who.id):
+            await cls.leave(db, who, row["channel"])
 
     @classmethod
     async def remove(cls, db: asyncpg.Connection, by: Identity, id: str, who: Identity) -> None:

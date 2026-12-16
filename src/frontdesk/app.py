@@ -1,4 +1,4 @@
-"""The Front Desk server: the MCP tools at /mcp, sign-in at /signin, one Postgres database."""
+"""The Front Desk server: the MCP tools at /mcp, sign-in at /signin, a person's approvals at /, one Postgres database."""
 
 from __future__ import annotations
 
@@ -61,9 +61,11 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
                        lifespan=arrivals.running)
     tools.register(server, pool, approvals)
     pages = Pages(approvals, github, secret_key)
+    server.custom_route("/", ["GET"])(pages.visit)
     server.custom_route("/signin", ["GET"])(pages.start)
     server.custom_route("/signin/github", ["GET"])(pages.github_returned)
     server.custom_route("/signin/approve", ["POST"])(pages.decide)
+    server.custom_route("/signin/withdraw", ["POST"])(pages.withdraw)
 
     async def health(request: Request) -> PlainTextResponse:
         await pool.fetchval("SELECT 1")

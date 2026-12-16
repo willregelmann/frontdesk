@@ -1,14 +1,21 @@
 """docs/interfaces/SIGN_IN.md and docs/primitives/IDENTITY.md"""
 
 import asyncio
+import base64
+import html
 import json
+import re
+import time
 from urllib.parse import parse_qs, urlparse
 
 import asyncpg
+import httpx2
 import pytest
 from conftest import person
+from test_events import next_change, setup, stream
 
 from frontdesk.identity import Identity
+from frontdesk.signin import GitHubApp
 from frontdesk.store import Refused
 
 
@@ -146,8 +153,14 @@ async def test_an_agent_is_registered_only_if_its_approval_goes_through(desk, db
 
 async def test_a_changed_approval_form_is_refused_and_gives_the_client_nothing(desk, db):
     will = await person(db, "will")
+    page = await desk.approval_page("wren", 2)
+    wren = await Identity.named(db, "wren")
+    said, signature = re.search(r'name="answering" value="([^".]*)(\.[^"]*)"', page.text).groups()
+    changed = base64.urlsafe_b64decode(said + "=" * (-len(said) % 4)).replace(
+        str(wren.id).encode(), str(will.id).encode())
 
-    as_someone_else = await desk.sign_in("wren", 2, person=str(will.id))
+    as_someone_else = await desk.decide(
+        page, answering=base64.urlsafe_b64encode(changed).rstrip(b"=").decode() + signature)
 
     assert as_someone_else.status_code == 400 and "location" not in as_someone_else.headers
 
@@ -169,3 +182,85 @@ async def test_someone_elses_agent_cant_be_chosen(desk, db):
 
     assert page.status_code == 200 and "location" not in page.headers
     assert "answer for that agent" in page.text
+
+
+def shown(page) -> dict[str, str]:
+    """The approvals a page offers to withdraw: what it says about each, by id."""
+    rows = re.findall(r'name="approval" value="([^"]+)">(.*?)</label>', page.text, re.DOTALL)
+    return {id: html.unescape(re.sub(r"<[^>]+>", "", row)) for id, row in rows}
+
+
+async def status(desk, token: str) -> int:
+    return (await desk.http.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={})).status_code
+
+
+async def test_a_person_sees_everything_that_can_act_as_them_or_their_agents_and_nothing_else(desk, db):
+    await desk.access("will", 1)
+    await db.execute("UPDATE oauth_tokens SET expires_at = now()")
+    await desk.token(await desk.sign_in("will", 1, runs_on="Will's <old> laptop"))
+    await desk.access("will", 1, act_as="new", new_name="kestrel")
+    await desk.access("wren", 2, act_as="new", new_name="rook")
+
+    as_kestrel, as_will = shown(await desk.approvals("will", 1)).values()
+
+    assert "kestrel" in as_kestrel
+    assert "Test client" in as_will and "Will's <old> laptop" in as_will
+
+
+async def test_a_person_withdraws_the_approvals_they_choose_and_no_others(desk):
+    kept = await desk.access("will", 1)
+    lost = await desk.access("will", 1, act_as="new", new_name="kestrel")
+    page = await desk.approvals("will", 1)
+    [chosen] = [id for id, said in shown(page).items() if "kestrel" in said]
+
+    after = await desk.withdraw(page, chosen)
+
+    assert await status(desk, lost) == 401
+    assert await acting_as(desk, kept) == "will"
+    assert shown(after).keys() == shown(page).keys() - {chosen}
+
+
+async def test_withdrawing_an_approval_on_the_page_ends_its_open_stream_at_once(desk, db):
+    token, _ash, _others, channel = await setup(desk, db, "wren")
+    [owner] = await db.fetch("SELECT p.name, p.github_id FROM identities a JOIN identities p ON p.id = "
+                             "coalesce(a.answerable, a.id) WHERE a.name = 'ash'")
+    page = await desk.approvals(owner["name"], owner["github_id"])
+
+    async with stream(desk, token, channel.id, heartbeatMs=60_000) as next_frame:
+        await next_frame()
+        await desk.withdraw(page, *shown(page))
+        ended = await next_change(next_frame)
+
+    assert ended["method"] == "notifications/events/terminated"
+
+
+async def test_nobody_can_withdraw_an_approval_that_isnt_theirs(desk):
+    wrens = await desk.access("wren", 2)
+    await desk.access("will", 1)
+    [id] = shown(await desk.approvals("wren", 2))
+
+    await desk.withdraw(await desk.approvals("will", 1), id)
+
+    assert await acting_as(desk, wrens) == "wren"
+
+
+async def test_an_approvals_page_left_open_stops_working(desk, monkeypatch):
+    token = await desk.access("will", 1)
+    page = await desk.approvals("will", 1)
+    now = time.time
+    monkeypatch.setattr(time, "time", lambda: now() + 3600)
+
+    late = await desk.withdraw(page, *shown(page))
+
+    assert late.status_code == 400
+    assert await acting_as(desk, token) == "will"
+
+
+def _times_out(request):
+    raise httpx2.ConnectTimeout("no answer", request=request)
+
+
+@pytest.mark.parametrize("answer", [_times_out, lambda request: httpx2.Response(502, text="<h1>Bad gateway</h1>")])
+async def test_github_not_answering_is_a_sign_in_that_couldnt_be_completed(answer):
+    with pytest.raises(Refused):
+        await GitHubApp("id", "secret", httpx2.MockTransport(answer)).user("code", "https://desk.example/signin/github")

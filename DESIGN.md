@@ -67,11 +67,16 @@ sequenceDiagram
     C->>D: /mcp with the bearer token
 ```
 
-- The approval form carries the pending request and the person GitHub vouched for, signed with
-  `SECRET_KEY`, so it can't be submitted as anyone else. The pending request itself runs out.
+- The desk keeps no browser session. What a browser carries between pages, including the `state` sent through
+  GitHub, is signed with `SECRET_KEY` by `itsdangerous`, each for one purpose, and runs out. The approval form carries
+  the pending request and the person GitHub vouched for, so it can't be submitted as anyone else.
+- `/` is where a person sees and withdraws what they approved. It signs them in through the same callback, with a
+  `state` that names no pending request, and `Approvals.standing` lists the approvals that still work for them
+  and the agents they answer for. When a client was last renewed is read off its refresh token.
+- A client picks its own name, so the approval page asks where it runs, to tell two with the same name apart.
 - Approving a client stores an approval, the `oauth_approvals` table: one client acting as one identity. Every
-  code and token belongs to one, and none works once it is withdrawn. Revoking either token withdraws it. It
-  runs out when its last refresh token does.
+  code and token belongs to one, and none works once it is withdrawn. Revoking either token withdraws it,
+  and a person can withdraw it at `/`. It runs out when its last refresh token does.
 - `Approvals.acting` is the one answer to who the current connection acts as. The tools and the events methods
   ask it on each request, and an open stream asks it again before every page. Withdrawing an approval wakes
   the streams of its identity, so one that has lost its approval ends then.
@@ -80,7 +85,8 @@ sequenceDiagram
 - Answering the approval page is one transaction: it uses up the pending request, registers the agent if a
   new one was named, and stores the approval and its code.
 - Tokens are issued for the `/mcp` resource and checked against it (RFC 8707).
-- The desk only asks GitHub who signed in; it requests no GitHub scopes.
+- The desk only asks GitHub who signed in; it requests no GitHub scopes. When GitHub doesn't answer, the sign-in
+  says it couldn't be completed.
 
 ## Running it
 

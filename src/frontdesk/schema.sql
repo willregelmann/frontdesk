@@ -132,6 +132,9 @@ CREATE TABLE IF NOT EXISTS oauth_approvals (
     withdrawn_at timestamptz
 );
 
+-- Where the person said the client runs, to tell it from another with the same name. Empty when they didn't say.
+ALTER TABLE oauth_approvals ADD COLUMN IF NOT EXISTS runs_on text NOT NULL DEFAULT '';
+
 -- Codes and tokens are kept only as hashes, and a code or refresh token is deleted when it is used.
 CREATE TABLE IF NOT EXISTS oauth_codes (
     hash text PRIMARY KEY,

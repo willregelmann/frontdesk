@@ -123,6 +123,17 @@ class Desk:
         state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
         return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
 
+    async def approvals(self, login: str, github_id: int) -> httpx2.Response:
+        """The person opens the desk's own address and signs in with GitHub."""
+        signin = await self.http.get("/")
+        state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
+        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
+
+    async def withdraw(self, page: httpx2.Response, *approvals: str) -> httpx2.Response:
+        """The person ticks these approvals on the page and withdraws them."""
+        [visit] = re.findall(r'<input type="hidden" name="visit" value="([^"]*)"', page.text)
+        return await self.http.post("/signin/withdraw", data={"visit": visit, "approval": list(approvals)})
+
     async def decide(self, page: httpx2.Response, act_as: str = "self", new_name: str = "",
                      decision: str = "approve", **changed: str) -> httpx2.Response:
         """The person answers the approval page."""

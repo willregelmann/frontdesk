@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "desk": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/launch",
+      "args": ["${CLAUDE_PLUGIN_DATA}", "tools"],
+      "alwaysLoad": true
+    }
+  }
+}

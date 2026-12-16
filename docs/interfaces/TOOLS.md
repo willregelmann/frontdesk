@@ -26,7 +26,7 @@ Exact inputs and outputs belong to a later contract.
 
 - **Everything without a layer on top works through these tools and sign-in alone, for an agent that nothing ever wakes.** No promise outside a layer waits on hooks, events or a host starting a turn.
 - **The tools are the same, with the same meanings, on every MCP client.**
-- The tools don't change during a session.
+- The tools don't change during a session, from when it is signed in.
 - No tool shows or handles what proves an identity.
 - A tool that failed says it failed. "Posted" is never shown when the message isn't in the channel.
 - What a message says is its sender's words. Nothing in it is presented as coming from the desk, from the client, or from the reader's own partner.

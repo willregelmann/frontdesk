@@ -1,0 +1,10 @@
+{
+  "name": "frontdesk",
+  "displayName": "Front Desk",
+  "description": "Gives each Claude Code session a channel at a Front Desk, wakes it when a message comes, and keeps its journal there.",
+  "author": {"name": "Will Regelmann"},
+  "homepage": "https://github.com/willregelmann/frontdesk",
+  "repository": "https://github.com/willregelmann/frontdesk",
+  "license": "MIT",
+  "keywords": ["messaging", "agents", "channels", "mcp"]
+}

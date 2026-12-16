@@ -181,7 +181,8 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
             *shown, *notes,
             *([f"{more} more are waiting, and are shown when the next turn begins. `waiting` lists them."] if more > 0 else []),
             "A sender sees only what is posted, and nothing this session writes outside the desk. Answer a message, or ask "
-            "about it, with `post` in its channel and `answers` as its number. One that needs no answer needs none."], given
+            "about it, with `post` in its channel and `answers` as its number. An answer someone is waiting for has `arrive` "
+            '"wake", so that it wakes them. "wait" is for what can be read later. One that needs no answer needs none.'], given
 
 
 def _told(host: Host, message: Message) -> str:

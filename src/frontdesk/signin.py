@@ -28,7 +28,9 @@ from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
+    AuthorizeError,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -130,21 +132,31 @@ class Approvals:
         self.pool, self.base_url, self.resource = pool, base_url, resource
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        if not storable(client_id):
+            return None
         info = await self.pool.fetchval("SELECT info FROM oauth_clients WHERE client_id = $1", client_id)
         return OAuthClientInformationFull.model_validate_json(info) if info else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        await self.pool.execute("INSERT INTO oauth_clients (client_id, info) VALUES ($1, $2)",
-                                client_info.client_id, client_info.model_dump_json())
+        try:
+            await self.pool.execute("INSERT INTO oauth_clients (client_id, info) VALUES ($1, $2)",
+                                    client_info.client_id, client_info.model_dump_json())
+        except asyncpg.UntranslatableCharacterError as exc:
+            raise RegistrationError("invalid_client_metadata", "client metadata can't contain NUL") from exc
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         request = secrets.token_urlsafe(24)
-        await self.pool.execute(
-            "INSERT INTO oauth_requests (id, client_id, params, expires_at) VALUES ($1, $2, $3, $4)",
-            request, client.client_id, params.model_dump_json(), _later(REQUEST_LIFETIME))
+        try:
+            await self.pool.execute(
+                "INSERT INTO oauth_requests (id, client_id, params, expires_at) VALUES ($1, $2, $3, $4)",
+                request, client.client_id, params.model_dump_json(), _later(REQUEST_LIFETIME))
+        except asyncpg.UntranslatableCharacterError as exc:
+            raise AuthorizeError("invalid_request", "an authorization request can't contain NUL") from exc
         return f"{self.base_url}/signin?{urlencode({'request': request})}"
 
     async def request(self, request: str) -> tuple[OAuthClientInformationFull, AuthorizationParams] | None:
+        if not storable(request):
+            return None
         row = await self.pool.fetchrow(
             "SELECT client_id, params FROM oauth_requests WHERE id = $1 AND expires_at > now()", request)
         if row is None:

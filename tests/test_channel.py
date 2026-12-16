@@ -218,3 +218,13 @@ async def test_someone_who_comes_back_keeps_their_place_and_is_not_an_owner(db):
 
     assert [m.text for m in (await read(db, wren, channel.id)).messages] == ["while away"]
     assert (await find(db, wren)).your_channels[0].owners == ["ash"]
+
+
+async def test_a_channel_isnt_opened_with_a_description_the_desk_cant_keep(db):
+    ash = await person(db, "ash")
+
+    for description in ("a \x00 in it", "half a \ud83d character"):
+        with pytest.raises(Refused):
+            await Channel.open(db, ash, [], description)
+
+    assert (await find(db, ash)).your_channels == []

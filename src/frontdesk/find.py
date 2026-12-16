@@ -41,8 +41,8 @@ async def find(db: asyncpg.Connection, finder: Identity, name: str | None = None
     """Everyone listed, or one name; the listed channels they are in; and the finder's own channels."""
     rows = await db.fetch(
         "SELECT i.name, i.kind, p.name AS answerable FROM identities i LEFT JOIN identities p ON p.id = i.answerable "
-        "WHERE i.left_at IS NULL AND ($1::text IS NULL OR i.name = lower($1)) ORDER BY i.name", name)
-    identities = [Listed(**dict(row)) for row in rows]
+        "WHERE i.left_at IS NULL ORDER BY i.name")
+    identities = [Listed(**dict(row)) for row in rows if name is None or row["name"] == name.lower()]
     channels = [(c, ChannelFound(**{field: getattr(c, field) for field in ChannelFound.__dataclass_fields__}))
                 for c in await Channel.known_to(db, finder)]
     return Found(identities=identities,

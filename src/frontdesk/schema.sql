@@ -46,17 +46,6 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (channel, identity)
 );
 
--- Channel.leave keeps an owner in every channel with members, and closes one without. This does the same for
--- channels left by a server that didn't.
-UPDATE members SET owner = true FROM (
-    SELECT DISTINCT ON (channel) channel, identity FROM members m WHERE left_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM members o WHERE o.channel = m.channel AND o.left_at IS NULL AND o.owner)
-    ORDER BY channel, joined_at, identity) longest
-WHERE members.channel = longest.channel AND members.identity = longest.identity;
-
-UPDATE channels SET closed_at = now() WHERE closed_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM members WHERE channel = channels.id AND left_at IS NULL);
-
 CREATE TABLE IF NOT EXISTS messages (
     id uuid PRIMARY KEY,
     channel text NOT NULL REFERENCES channels (id),
@@ -98,16 +87,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     CHECK ((state = 'accepted') = (message IS NOT NULL))
 );
 
--- Attempts recorded before they had a table of their own, when an attempt and its message shared one id.
-DO $$
-BEGIN
-    IF to_regclass('posts') IS NOT NULL THEN
-        INSERT INTO attempts (sender, name_hash, channel, state, reason, message, at)
-            SELECT sender, encode(sha256(convert_to(id::text, 'UTF8')), 'hex'), channel, state, reason,
-                   CASE WHEN state = 'accepted' THEN id END, at
-            FROM posts ON CONFLICT DO NOTHING;
-    END IF;
-END $$;
+DROP TABLE IF EXISTS posts;
 
 CREATE TABLE IF NOT EXISTS oauth_clients (
     client_id text PRIMARY KEY,
@@ -152,26 +132,6 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     expires_at timestamptz NOT NULL
 );
 
--- Tokens issued before approvals were kept get one approval for each client and identity, withdrawn if the client
--- had revoked its latest access token. Their old columns stay, no longer required, because the server being
--- replaced still reads them until this one takes over.
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-               AND table_name = 'oauth_tokens' AND column_name = 'approval') THEN
-        RETURN;
-    END IF;
-    INSERT INTO oauth_approvals (client_id, identity, withdrawn_at)
-        SELECT client_id, identity, CASE WHEN
-            (array_agg(revoked ORDER BY expires_at DESC) FILTER (WHERE kind = 'access'))[1] THEN now() END
-        FROM oauth_tokens GROUP BY client_id, identity;
-    DELETE FROM oauth_tokens WHERE revoked;
-    ALTER TABLE oauth_tokens ADD COLUMN approval uuid REFERENCES oauth_approvals (id);
-    UPDATE oauth_tokens t SET approval = a.id FROM oauth_approvals a
-        WHERE a.client_id = t.client_id AND a.identity = t.identity;
-    ALTER TABLE oauth_tokens ALTER COLUMN approval SET NOT NULL,
-        ALTER COLUMN client_id DROP NOT NULL, ALTER COLUMN identity DROP NOT NULL;
-    DELETE FROM oauth_codes;
-    ALTER TABLE oauth_codes ADD COLUMN approval uuid NOT NULL REFERENCES oauth_approvals (id),
-        ALTER COLUMN client_id DROP NOT NULL, ALTER COLUMN identity DROP NOT NULL;
-END $$;
+ALTER TABLE oauth_codes DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS identity;
+ALTER TABLE oauth_tokens DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS identity,
+    DROP COLUMN IF EXISTS revoked;

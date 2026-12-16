@@ -5,21 +5,23 @@ import base64
 import html
 import json
 import re
+import socket
 import time
 from urllib.parse import parse_qs, urlparse
 
 import asyncpg
 import httpx2
 import pytest
-from conftest import LET_IN, browser, person
+from conftest import LET_IN, browser, person, running
 from test_events import next_change, setup, stream
 
+from frontdesk.app import Config, serve
 from frontdesk.channel import Channel
 from frontdesk.find import find
 from frontdesk.identity import Identity
 from frontdesk.post import post
 from frontdesk.read import read
-from frontdesk.signin import RENEWAL_GRACE, Approvals, GitHubApp
+from frontdesk.signin import RENEWAL_GRACE, Approvals, GitHubApp, ThisMachine
 from frontdesk.store import SCHEMA, Refused
 
 
@@ -135,6 +137,49 @@ async def test_only_people_the_desk_lets_in_can_sign_in(desk, db):
 
     assert page.status_code == 400 and "location" not in page.headers
     assert await Identity.listed(db) == []
+
+
+async def test_whoever_is_at_the_machine_of_a_desk_for_one_person_is_that_person(pool, db):
+    async with running(pool, ThisMachine("will", "http://localhost")) as desk:
+        for _ in range(2):
+            started = await desk.http.get(await desk.authorize())
+            page = await desk.http.get(started.headers["location"], headers=browser(started))
+            assert "will/" in page.text
+        assert (await desk.http.get(started.headers["location"])).status_code == 400   # another browser
+
+        back = await desk.decide(page, "new", "ash", "approve")
+        token = (await desk.token(back))["access_token"]
+        assert await acting_as(desk, token) == "will/ash"
+    assert sorted(i.name for i in await Identity.listed(db)) == ["will", "will/ash"]
+
+
+async def test_a_desk_that_asks_for_no_proof_cant_be_reached_from_another_machine(postgres, pool):
+    with pytest.raises(ValueError):
+        ThisMachine("will", "https://desk.example")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as outward, socket.socket() as probe:
+        outward.connect(("192.0.2.1", 9))   # sends nothing: it picks the address other machines would use
+        address = outward.getsockname()[0]
+        probe.bind(("", 0))
+        port = probe.getsockname()[1]
+    database = await pool.fetchval("SELECT current_database()")
+    serving = asyncio.create_task(serve(Config(
+        database_url=postgres.get_uri(database), base_url=f"http://localhost:{port}", secret_key="test-secret",
+        way_in=ThisMachine("will", f"http://localhost:{port}"), port=port)))
+    try:
+        async with httpx2.AsyncClient() as http:
+            for _ in range(100):
+                try:
+                    here = await http.get(f"http://127.0.0.1:{port}/health")
+                    break
+                except httpx2.ConnectError:
+                    await asyncio.sleep(0.1)
+            assert here.status_code == 200
+        with socket.socket() as other:
+            other.bind((address, port))   # taken, if the desk listened there too
+    finally:
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
 
 
 async def test_an_agents_name_belongs_to_its_person_and_never_keeps_anyone_from_registering(desk, db):
@@ -460,7 +505,7 @@ def _times_out(request):
 @pytest.mark.parametrize("answer", [_times_out, lambda request: httpx2.Response(502, text="<h1>Bad gateway</h1>")])
 async def test_github_not_answering_is_a_sign_in_that_couldnt_be_completed(answer):
     with pytest.raises(Refused):
-        await GitHubApp("id", "secret", httpx2.MockTransport(answer)).user("code", "https://desk.example/signin/github")
+        await GitHubApp("id", "secret", LET_IN, httpx2.MockTransport(answer)).user("code", "https://desk.example/signin/github")
 
 
 @pytest.mark.parametrize("ask", [

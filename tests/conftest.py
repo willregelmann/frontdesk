@@ -21,6 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from frontdesk import store, telemetry
 from frontdesk.app import create_app, listen
 from frontdesk.identity import Identity
+from frontdesk.signin import GitHubApp, WayIn
 
 _github_ids = itertools.count(1000)
 LET_IN = range(1, 10_000)   # the GitHub accounts the desk lets in
@@ -70,8 +71,11 @@ async def person(db, name: str) -> Identity:
     return await Identity.sign_in(db, next(_github_ids), name)
 
 
-class FakeGitHub:
+class FakeGitHub(GitHubApp):
     """GitHub, at the edge of the process: a code is ``<login>:<github id>``."""
+
+    def __init__(self):
+        super().__init__("id", "secret", LET_IN)
 
     def authorize_url(self, state: str, redirect_uri: str) -> str:
         return f"https://github.example/authorize?state={state}"
@@ -83,20 +87,28 @@ class FakeGitHub:
 
 @pytest.fixture
 async def desk(pool):
+    async with running(pool, FakeGitHub()) as desk:
+        yield desk
+
+
+@asynccontextmanager
+async def running(pool, way_in: WayIn):
     """The whole server, listening on a local port, with a browser-like HTTP client. A real socket rather than an
     in-process transport, because event streams have to arrive while the request is still open."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    server = listen(create_app(pool, base, FakeGitHub(), LET_IN, "test-secret"), "127.0.0.1", port)
+    server = listen(create_app(pool, base, way_in, "test-secret"), "127.0.0.1", port)
     serving = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)
-    async with httpx2.AsyncClient(base_url=base) as http:
-        yield Desk(base, http)
-    server.should_exit = True
-    await serving
+    try:
+        async with httpx2.AsyncClient(base_url=base) as http:
+            yield Desk(base, http)
+    finally:
+        server.should_exit = True
+        await serving
 
 
 def browser(sent_to_github: httpx2.Response) -> dict:

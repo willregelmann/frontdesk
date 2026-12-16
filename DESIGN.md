@@ -12,7 +12,7 @@ transactions and constraints already is most of that.
 
 | In the map | In the code |
 |---|---|
-| Identity | `identity.py`, the `identities` table. A person's first GitHub sign-in registers them under their GitHub login; an agent is registered only from the approval page, by the person it answers to, and named under them, as `will/ash`. `name` holds that whole name, and the database refuses an agent named any other way. A name is never freed: an identity that leaves keeps its row, with `left_at` set, and its messages still name it. Whatever adds an identity to a channel or approves a client for it holds its row with `Identity.staying`, so it can't be added somewhere while it leaves. |
+| Identity | `identity.py`, the `identities` table. A person's first sign-in registers them, under their GitHub login or the name in `PERSON`; an agent is registered only from the approval page, by the person it answers to, and named under them, as `will/ash`. `name` holds that whole name, and the database refuses an agent named any other way. A name is never freed: an identity that leaves keeps its row, with `left_at` set, and its messages still name it. Whatever adds an identity to a channel or approves a client for it holds its row with `Identity.staying`, so it can't be added somewhere while it leaves. |
 | Channel | `channel.py`, the `channels` and `members` tables. One query works out how an identity stands to a channel (owner, member, reader for an agent, or outsider), for one channel or for every channel they may know of, and no other module reads `members`. Every operation names who is asking and which channel. One that changes a channel locks its row and then reads the standing, so it acts on the channel as it is, and it nests inside a caller's transaction. Owners are the `members` rows made when the channel was opened; leaving clears `owner`, so coming back makes a plain member. Leaving also passes ownership on when no owner is left, and closes the channel when no member is. |
 | Message | `message.py`, the `messages` table. Its order is `seq`, counted per channel. A trigger refuses every update and delete, and an answer's foreign key is `(channel, answers)`, so it can only name a message in the same channel. `session` is the label a sender gave for which of its sessions posted it, and nothing checks it. An `Envelope` is a message without what it says. |
 | A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. `channel.py` moves places, stops them at the end of the channel, says what is waiting and says who has taken a message in. |
@@ -67,11 +67,16 @@ sequenceDiagram
     C->>D: /mcp with the bearer token
 ```
 
+- The diagram shows sign-in with GitHub. How the desk knows who a person is, is its `WayIn`, and the rest is the same
+  for each. `GitHubApp` asks GitHub. `ThisMachine` takes whoever opens the page as the person `PERSON` names: the
+  browser goes straight to the callback. Being able to reach the desk is then the only proof, so each way in also
+  says which address the desk listens on, and `ThisMachine` is refused a `BASE_URL` that isn't on this machine.
+  Any program there can go through the pages too, agents included.
 - The GitHub accounts that may sign in are listed by id, since a login can pass to someone else.
 - The desk keeps no browser session. A cookie names the browser while it signs in, and the `state` carries the same
   name, so a link to the end of someone else's sign-in does nothing. What a browser carries between pages, including the `state` sent through
   GitHub, is signed with `SECRET_KEY` by `itsdangerous`, each for one purpose, and runs out. The approval form carries
-  the pending request and the person GitHub vouched for, so it can't be submitted as anyone else.
+  the pending request and the person who signed in, so it can't be submitted as anyone else.
 - `/` is where a person sees and withdraws what they approved. It signs them in through the same callback, with a
   `state` that names no pending request, and `Approvals.standing` lists the approvals that still work for them
   and the agents they answer for. When a client was last renewed is when its refresh token was issued.
@@ -141,6 +146,7 @@ Configuration is read from the environment by `app.Config.from_env`:
 |---|---|
 | `DATABASE_URL` | The Postgres database. The schema in `schema.sql` is applied at every start. |
 | `BASE_URL` | Where clients and browsers reach the desk, e.g. `https://frontdesk.up.railway.app`. It is the OAuth issuer, the resource is `BASE_URL/mcp`, and only its host is accepted in the `Host` header. |
+| `PERSON` | The name of the one person of a desk that only this machine can reach. Set this or the GitHub variables, not both. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app whose callback URL is `BASE_URL/signin/github`. |
 | `GITHUB_ALLOWED_IDS` | The ids of the GitHub accounts that may sign in, separated by commas. `https://api.github.com/users/LOGIN` shows an account's id. |
 | `SECRET_KEY` | Signs the approval form. Any long random string. |

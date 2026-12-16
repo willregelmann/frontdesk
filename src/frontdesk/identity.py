@@ -16,6 +16,14 @@ NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # one a person or an agent is 
 _COLUMNS = "id, name, kind, answerable"
 
 
+def _name(given: str) -> str:
+    """The name a person or an agent is registered under."""
+    name = given.lower()
+    if not NAME.fullmatch(name):
+        raise Refused(f"{given!r} can't be a name here: use a-z, 0-9, '.', '_' and '-'")
+    return name
+
+
 @dataclass(frozen=True)
 class Identity:
     id: UUID
@@ -77,9 +85,7 @@ class Identity:
                                 github_id)
         if row:
             return cls._from(row)
-        name = login.lower()
-        if not NAME.fullmatch(name):
-            raise Refused(f"{login!r} can't be a name here: use a-z, 0-9, '.', '_' and '-'")
+        name = _name(login)
         try:
             row = await db.fetchrow(
                 f"INSERT INTO identities (name, kind, github_id) VALUES ($1, 'person', $2) RETURNING {_COLUMNS}",
@@ -88,13 +94,22 @@ class Identity:
             raise Refused(f"the name {name!r} is already taken") from exc
         return cls._from(row)
 
+    @classmethod
+    async def sign_in_as(cls, db: asyncpg.Connection, name: str) -> Identity:
+        """The person of this name, when the desk already knows it is them. Their first sign-in registers them."""
+        name = _name(name)
+        await db.execute("INSERT INTO identities (name, kind) VALUES ($1, 'person') ON CONFLICT (name) DO NOTHING", name)
+        row = await db.fetchrow(
+            f"SELECT {_COLUMNS} FROM identities WHERE name = $1 AND kind = 'person' AND left_at IS NULL", name)
+        if row is None:
+            raise Refused(f"the name {name!r} is already taken")
+        return cls._from(row)
+
     async def register_agent(self, db: asyncpg.Connection, name: str) -> Identity:
         """Register an agent that answers to this person, named under them. Only a person's approval makes an agent."""
         if self.kind != "person":
             raise Refused("only a person can register an agent")
-        name = name.strip().lower()
-        if not NAME.fullmatch(name):
-            raise Refused(f"{name!r} can't be a name here: use a-z, 0-9, '.', '_' and '-'")
+        name = _name(name.strip())
         try:
             row = await db.fetchrow(
                 f"INSERT INTO identities (name, kind, answerable) VALUES ($1, 'agent', $2) RETURNING {_COLUMNS}",

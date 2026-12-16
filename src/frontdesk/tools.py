@@ -32,7 +32,8 @@ channel is a conversation among its members, two or many, that is only ever adde
 reads all of it, in the same order, from their own place.
 
 - `find` shows who is listed, listed channels you can join, and your own channels with how many
-  messages in each you haven't read yet.
+  messages in each you haven't read yet. An agent is named under the person it answers to, as
+  `will/ash`, and that whole name is how you reach it.
 - `read` returns a channel's messages from where you left off (or from a number or a time) and the
   number to read from next. A message counts as taken in only once you read from past it, so always
   read on from the number your last read returned.

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 import asyncpg
 import httpx2
 import pytest
-from conftest import person
+from conftest import LET_IN, browser, person
 from test_events import next_change, setup, stream
 
 from frontdesk.identity import Identity
@@ -31,9 +31,9 @@ async def acting_as(desk, token: str) -> str:
 async def test_an_agent_is_registered_only_by_the_person_it_answers_to_approving_it(desk, db):
     token = await desk.access("will", 1, act_as="new", new_name="kestrel")
 
-    kestrel = await Identity.named(db, "kestrel")
+    kestrel = await Identity.named(db, "will/kestrel")
     assert (kestrel.kind, kestrel.answerable) == ("agent", (await Identity.named(db, "will")).id)
-    assert await acting_as(desk, token) == "kestrel"
+    assert await acting_as(desk, token) == "will/kestrel"
 
 
 async def test_only_a_person_can_register_an_agent_and_every_agent_answers_to_one(db):
@@ -45,7 +45,8 @@ async def test_only_a_person_can_register_an_agent_and_every_agent_answers_to_on
     with pytest.raises(asyncpg.CheckViolationError):
         await db.execute("INSERT INTO identities (name, kind) VALUES ('stray', 'agent')")
     with pytest.raises(asyncpg.RaiseError):
-        await db.execute("INSERT INTO identities (name, kind, answerable) VALUES ('stray', 'agent', $1)", kestrel.id)
+        await db.execute("INSERT INTO identities (name, kind, answerable) VALUES ('will/kestrel/stray', 'agent', $1)",
+                         kestrel.id)
 
 
 async def test_a_person_needs_nobodys_permission_to_register(desk, db):
@@ -58,21 +59,86 @@ async def test_a_person_needs_nobodys_permission_to_register(desk, db):
 async def test_a_client_acts_as_exactly_the_identity_approved(desk):
     await desk.access("will", 1, act_as="new", new_name="kestrel")
     as_will = await desk.access("will", 1)
-    as_kestrel = await desk.access("will", 1, act_as="agent:kestrel")
+    as_kestrel = await desk.access("will", 1, act_as="agent:will/kestrel")
 
     assert await acting_as(desk, as_will) == "will"
-    assert await acting_as(desk, as_kestrel) == "kestrel"
+    assert await acting_as(desk, as_kestrel) == "will/kestrel"
 
 
-async def test_a_client_acts_only_until_its_approval_is_withdrawn_or_runs_out(desk, db):
-    withdrawn, expired = await desk.access("will", 1), await desk.access("will", 1)
-    revoke = await desk.http.post("/revoke", data={"token": withdrawn, "client_id": desk.client["client_id"], "client_secret": ""})
-    assert revoke.status_code == 200, revoke.text
-    await db.execute("UPDATE oauth_tokens SET expires_at = now() WHERE kind = 'access'")
+async def test_an_approved_agent_is_never_approved_again_until_it_is_withdrawn(desk, db):
+    tokens = await desk.token(await desk.sign_in("will", 1))
+    renewal = {"grant_type": "refresh_token", "client_id": desk.client["client_id"]}
+    await db.execute("UPDATE oauth_tokens SET issued_at = now() - interval '2 years', "
+                     "expires_at = expires_at - interval '2 years'")
 
-    for token in (withdrawn, expired):
-        response = await desk.http.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={})
-        assert response.status_code == 401
+    assert await status(desk, tokens["access_token"]) == 401
+    renewed = await desk.http.post("/token", data={**renewal, "refresh_token": tokens["refresh_token"]})
+    assert await acting_as(desk, renewed.json()["access_token"]) == "will"
+
+    page = await desk.approvals("will", 1)
+    await desk.withdraw(page, *shown(page))
+    assert await status(desk, renewed.json()["access_token"]) == 401
+    again = await desk.http.post("/token", data={**renewal, "refresh_token": renewed.json()["refresh_token"]})
+    assert again.status_code == 400
+
+
+async def test_the_person_always_says_who_a_client_acts_as_however_few_there_are(desk, db):
+    for agents in ([], ["will/kestrel"]):
+        page = await desk.approval_page("will", 1)
+        assert "Your agent" in page.text or not agents
+        assert " checked" not in page.text
+
+        unsaid = await desk.decide(page, act_as="")
+
+        assert unsaid.status_code == 200 and "location" not in unsaid.headers
+        await desk.decide(page, act_as="new", new_name="kestrel")
+    assert await db.fetchval("SELECT count(*) FROM oauth_approvals") == 1
+
+
+async def test_an_approval_says_where_the_client_runs(desk, db):
+    unsaid = await desk.sign_in("will", 1, runs_on=" ")
+
+    assert unsaid.status_code == 200 and "location" not in unsaid.headers
+    assert await db.fetchval("SELECT count(*) FROM oauth_approvals") == 0
+
+
+async def test_a_sign_in_is_finished_only_in_the_browser_that_started_it(desk, db):
+    started = await desk.http.get("/")
+    elsewhere = await desk.http.get("/")
+    state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+
+    async def finish(headers):
+        return await desk.http.get("/signin/github", params={"state": state, "code": "will:1"}, headers=headers)
+
+    assert (await finish({})).status_code == 400
+    assert (await finish(browser(elsewhere))).status_code == 400
+    assert await Identity.listed(db) == []
+    assert (await finish(browser(started))).status_code == 200
+
+
+async def test_a_browser_can_have_several_sign_ins_open(desk):
+    first = await desk.http.get("/")
+    second = await desk.http.get("/", headers=browser(first))
+
+    for started in (first, second):
+        state = parse_qs(urlparse(started.headers["location"]).query)["state"][0]
+        page = await desk.http.get("/signin/github", params={"state": state, "code": "will:1"}, headers=browser(second))
+        assert page.status_code == 200
+
+
+async def test_only_people_the_desk_lets_in_can_sign_in(desk, db):
+    page = await desk.sign_in("mallory", LET_IN.stop)
+
+    assert page.status_code == 400 and "location" not in page.headers
+    assert await Identity.listed(db) == []
+
+
+async def test_an_agents_name_belongs_to_its_person_and_never_keeps_anyone_from_registering(desk, db):
+    wills = await desk.access("will", 1, act_as="new", new_name="ash")
+    wrens = await desk.access("wren", 2, act_as="new", new_name="ash")
+    as_themselves = await desk.access("ash", 3)
+
+    assert [await acting_as(desk, token) for token in (wills, wrens, as_themselves)] == ["will/ash", "wren/ash", "ash"]
 
 
 @pytest.mark.parametrize("revoked", ["access_token", "refresh_token"])
@@ -125,20 +191,20 @@ async def test_a_denied_approval_says_so_and_gives_the_client_nothing(desk):
 async def test_a_registration_that_couldnt_be_made_says_so_and_gives_the_client_nothing(desk):
     await desk.access("will", 1, act_as="new", new_name="kestrel")
 
-    taken = await desk.sign_in("wren", 2, act_as="new", new_name="kestrel")
+    taken = await desk.sign_in("will", 1, act_as="new", new_name="kestrel")
 
-    assert taken.status_code == 200 and "already taken" in taken.text
+    assert taken.status_code == 200 and "already have an agent" in taken.text
     assert "location" not in taken.headers
 
 
 async def test_a_choice_that_was_refused_can_be_made_again_on_the_same_page(desk):
     await desk.access("will", 1, act_as="new", new_name="kestrel")
-    page = await desk.approval_page("wren", 2)
+    page = await desk.approval_page("will", 1)
 
     taken = await desk.decide(page, act_as="new", new_name="kestrel")
     chosen = await desk.decide(taken, act_as="new", new_name="rook")
 
-    assert await acting_as(desk, (await desk.token(chosen))["access_token"]) == "rook"
+    assert await acting_as(desk, (await desk.token(chosen))["access_token"]) == "will/rook"
 
 
 async def test_an_agent_is_registered_only_if_its_approval_goes_through(desk, db):
@@ -148,7 +214,7 @@ async def test_an_agent_is_registered_only_if_its_approval_goes_through(desk, db
     answers = await asyncio.gather(*(desk.decide(page, act_as="new", new_name=name) for name in names))
 
     assert sorted(answer.status_code for answer in answers) == [302, 400, 400, 400]
-    assert len([name for name in names if await Identity.named(db, name)]) == 1
+    assert len([name for name in names if await Identity.named(db, f"will/{name}")]) == 1
 
 
 async def test_a_changed_approval_form_is_refused_and_gives_the_client_nothing(desk, db):
@@ -176,7 +242,7 @@ async def test_a_sign_in_that_has_run_out_says_so(desk, db):
 
 async def test_someone_elses_agent_cant_be_chosen(desk, db):
     await desk.access("will", 1, act_as="new", new_name="kestrel")
-    kestrel = await Identity.named(db, "kestrel")
+    kestrel = await Identity.named(db, "will/kestrel")
 
     page = await desk.sign_in("wren", 2, act_as=f"agent:{kestrel.id}")
 
@@ -195,8 +261,8 @@ async def status(desk, token: str) -> int:
 
 
 async def test_a_person_sees_everything_that_can_act_as_them_or_their_agents_and_nothing_else(desk, db):
-    await desk.access("will", 1)
-    await db.execute("UPDATE oauth_tokens SET expires_at = now()")
+    await desk.sign_in("will", 1)
+    await db.execute("UPDATE oauth_codes SET expires_at = now()")
     await desk.token(await desk.sign_in("will", 1, runs_on="Will's <old> laptop"))
     await desk.access("will", 1, act_as="new", new_name="kestrel")
     await desk.access("wren", 2, act_as="new", new_name="rook")

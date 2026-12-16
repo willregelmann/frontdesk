@@ -4,7 +4,8 @@ The desk is the OAuth authorization server its MCP clients use. A client's autho
 sends the person here; they sign in with GitHub, choose who the client acts as (themselves, an agent
 they answer for, or a new agent they name, which registers it), and the client gets a code for tokens.
 Tokens go to the client's host and are kept here only as hashes. A person who comes to the desk's own
-address signs in the same way, and sees and withdraws what they have approved.
+address signs in the same way, and sees and withdraws what they have approved. Only the GitHub accounts the desk
+lets in can sign in.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import hashlib
 import html
 import logging
 import secrets
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -47,10 +48,10 @@ log = logging.getLogger(__name__)
 
 SCOPE = "frontdesk"
 ACCESS_LIFETIME = timedelta(hours=1)
-REFRESH_LIFETIME = timedelta(days=30)
 CODE_LIFETIME = timedelta(minutes=5)
 REQUEST_LIFETIME = timedelta(minutes=15)
 LONGEST_RUNS_ON = 60
+BROWSER_COOKIE = "__Host-frontdesk-browser"
 
 
 def _hash(token: str) -> str:
@@ -126,7 +127,7 @@ class Approval:
 
 class Approvals:
     """The OAuth authorization server MCP clients use (the SDK's OAuthAuthorizationServerProvider). An approval lets
-    one client act as one identity until it is withdrawn or runs out, and every code and token belongs to one."""
+    one client act as one identity until it is withdrawn, and every code and token belongs to one."""
 
     def __init__(self, pool: asyncpg.Pool, base_url: str, resource: str):
         self.pool, self.base_url, self.resource = pool, base_url, resource
@@ -182,7 +183,7 @@ class Approvals:
                       runs_on: str) -> str:
         """Let the client act as ``identity``. Returns where to send the person's browser back to the client."""
         runs_on = runs_on.strip()
-        if len(runs_on) > LONGEST_RUNS_ON or not storable(runs_on):
+        if not 0 < len(runs_on) <= LONGEST_RUNS_ON or not storable(runs_on):
             raise Refused(f"say where it runs in at most {LONGEST_RUNS_ON} characters")
         params = AuthorizationParams.model_validate_json(taken["params"])
         code = secrets.token_urlsafe(32)
@@ -230,8 +231,7 @@ class Approvals:
         if row is None or row["client_id"] != client.client_id:
             return None
         return RefreshToken(token=refresh_token, client_id=row["client_id"], scopes=list(row["scopes"]),
-                            expires_at=int(row["expires_at"].timestamp()), resource=row["resource"],
-                            subject=str(row["identity"]))
+                            expires_at=None, resource=row["resource"], subject=str(row["identity"]))
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
@@ -267,18 +267,17 @@ class Approvals:
     async def standing(self, db: asyncpg.Connection, person: Identity) -> list[Approval]:
         """Everything that can act as this person, or as an agent they answer for, newest first."""
         rows = await db.fetch(
-            "SELECT a.id, a.identity, a.runs_on, a.approved_at, c.info, i.name, t.runs_out FROM oauth_approvals a "
+            "SELECT a.id, a.identity, a.runs_on, a.approved_at, c.info, i.name, t.renewed FROM oauth_approvals a "
             "JOIN oauth_clients c ON c.client_id = a.client_id "
             "JOIN identities i ON i.id = a.identity AND i.left_at IS NULL "
-            "LEFT JOIN (SELECT approval, max(expires_at) FILTER (WHERE kind = 'refresh') AS runs_out "
-            "           FROM oauth_tokens WHERE expires_at > now() GROUP BY approval) t ON t.approval = a.id "
+            "LEFT JOIN (SELECT approval, max(issued_at) AS renewed FROM oauth_tokens "
+            "           WHERE kind = 'refresh' AND expires_at IS NULL GROUP BY approval) t ON t.approval = a.id "
             "WHERE a.withdrawn_at IS NULL AND (i.id = $1 OR i.answerable = $1) AND (t.approval IS NOT NULL "
             "OR EXISTS (SELECT 1 FROM oauth_codes o WHERE o.approval = a.id AND o.expires_at > now())) "
             "ORDER BY a.approved_at DESC, a.id", person.id)
         return [Approval(id=row["id"], client=_called(OAuthClientInformationFull.model_validate_json(row["info"])),
                          identity=row["identity"], acts_as=row["name"], runs_on=row["runs_on"],
-                         approved=row["approved_at"],
-                         renewed=row["runs_out"] and row["runs_out"] - REFRESH_LIFETIME) for row in rows]
+                         approved=row["approved_at"], renewed=row["renewed"]) for row in rows]
 
     async def _live(self, db: asyncpg.Connection | asyncpg.Pool, token: str, kind: str) -> asyncpg.Record | None:
         """The token and who it acts as, while it hasn't run out, its approval stands and the identity is listed."""
@@ -286,7 +285,7 @@ class Approvals:
             "SELECT t.scopes, t.resource, t.expires_at, a.client_id, a.identity FROM oauth_tokens t "
             "JOIN oauth_approvals a ON a.id = t.approval AND a.withdrawn_at IS NULL "
             "JOIN identities i ON i.id = a.identity AND i.left_at IS NULL "
-            "WHERE t.hash = $1 AND t.kind = $2 AND t.expires_at > now()", _hash(token), kind)
+            "WHERE t.hash = $1 AND t.kind = $2 AND (t.expires_at IS NULL OR t.expires_at > now())", _hash(token), kind)
 
     async def _issue(self, db: asyncpg.Connection, approval: UUID, scopes: list[str],
                      resource: str | None) -> OAuthToken:
@@ -295,7 +294,7 @@ class Approvals:
             "INSERT INTO oauth_tokens (hash, kind, approval, scopes, resource, expires_at) "
             "VALUES ($1, $2, $3, $4, $5, $6)",
             [(_hash(access), "access", approval, scopes, resource or self.resource, _later(ACCESS_LIFETIME)),
-             (_hash(refresh), "refresh", approval, scopes, resource or self.resource, _later(REFRESH_LIFETIME))])
+             (_hash(refresh), "refresh", approval, scopes, resource or self.resource, None)])
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=int(ACCESS_LIFETIME.total_seconds()),
                           scope=" ".join(scopes), refresh_token=refresh)
 
@@ -307,8 +306,9 @@ def _called(client: OAuthClientInformationFull) -> str:
 class Pages:
     """The pages a person sees: sign in with GitHub, then approve a client, or see what they have approved."""
 
-    def __init__(self, approvals: Approvals, github: GitHub, secret: str):
+    def __init__(self, approvals: Approvals, github: GitHub, allowed: Container[int], secret: str):
         self.approvals, self.github = approvals, github
+        self.allowed = allowed   # the ids of the GitHub accounts that may sign in
         # What the browser carries between pages is signed and runs out, and what is signed for one use is no good
         # for another.
         self._arrivals, self._answers, self._visits = (
@@ -318,23 +318,31 @@ class Pages:
     def _callback(self) -> str:
         return f"{self.approvals.base_url}/signin/github"
 
-    def _to_github(self, pending: str | None) -> Response:
-        """Sign in with GitHub, to answer a client's pending request or, with none, to see one's approvals."""
-        return RedirectResponse(self.github.authorize_url(self._arrivals.dumps(pending), self._callback),
-                                status_code=302)
+    def _to_github(self, request: Request, pending: str | None) -> Response:
+        """Sign in with GitHub, to answer a client's pending request or, with none, to see one's approvals. Only the
+        browser sent there can finish it, however many sign-ins it has open."""
+        browser = request.cookies.get(BROWSER_COOKIE) or secrets.token_urlsafe(24)
+        response = RedirectResponse(self.github.authorize_url(self._arrivals.dumps([browser, pending]), self._callback),
+                                    status_code=302)
+        # Lax, because GitHub's redirect back comes from another site.
+        response.set_cookie(BROWSER_COOKIE, browser, max_age=int(REQUEST_LIFETIME.total_seconds()),
+                            secure=True, httponly=True, samesite="lax")
+        return response
 
     async def visit(self, request: Request) -> Response:
-        return self._to_github(None)
+        return self._to_github(request, None)
 
     async def start(self, request: Request) -> Response:
         pending = request.query_params.get("request", "")
         if await self.approvals.request(pending) is None:
             return _failed("that sign-in has expired: start again from your MCP client")
-        return self._to_github(pending)
+        return self._to_github(request, pending)
 
     async def github_returned(self, request: Request) -> Response:
         try:
-            pending = _unsealed(self._arrivals, request.query_params.get("state", ""))
+            browser, pending = _unsealed(self._arrivals, request.query_params.get("state", ""))
+            if browser != request.cookies.get(BROWSER_COOKIE):
+                raise Refused("that sign-in didn't start in this browser: start again")
             found = None if pending is None else await self.approvals.request(pending)
             if pending is not None and found is None:
                 raise Refused("that sign-in has expired: start again from your MCP client")
@@ -342,6 +350,8 @@ class Pages:
             if not code:
                 raise Refused(f"GitHub didn't sign you in: {request.query_params.get('error', 'no code')}")
             github_id, login = await self.github.user(code, self._callback)
+            if github_id not in self.allowed:
+                raise Refused(f"the GitHub account {login} isn't one this desk lets in: ask whoever runs it")
             async with self.approvals.pool.acquire() as db:
                 person = await Identity.sign_in(db, github_id, login)
                 if found is None:
@@ -368,14 +378,12 @@ class Pages:
 
     def _approval_page(self, pending: str, client: OAuthClientInformationFull, person: Identity,
                        agents: list[Identity], error: str = "") -> Response:
-        choices = [("self", f"You, <b>{html.escape(person.name)}</b>", True)]
-        choices += [(f"agent:{a.id}", f"Your agent <b>{html.escape(a.name)}</b>", False) for a in agents]
-        options = "".join(
-            f'<label class="choice"><input type="radio" name="as" value="{value}"{" checked" if checked else ""}> '
-            f"{label}</label>" for value, label, checked in choices)
-        options += ('<label class="choice"><input type="radio" name="as" value="new"> A new agent named '
-                    '<input name="new_name" placeholder="ash" pattern="[a-z0-9][a-z0-9_-]{0,39}" '
-                    'aria-label="New agent name">, answering to you</label>')
+        choices = [(f"agent:{a.id}", f"Your agent <b>{html.escape(a.name)}</b>") for a in agents]
+        choices += [("new", f'A new agent named <b>{html.escape(person.name)}/</b><input name="new_name" placeholder="ash" '
+                            'pattern="[a-z0-9][a-z0-9._\\-]{0,63}" aria-label="New agent name">, answering to you'),
+                    ("self", f"You, <b>{html.escape(person.name)}</b>")]
+        options = "".join(f'<label class="choice"><input type="radio" name="as" value="{value}" required> {label}</label>'
+                          for value, label in choices)
         client_name = html.escape(_called(client))
         body = f"""
 <h1>Approve {client_name}</h1>
@@ -386,7 +394,7 @@ that runs it, never to the model, and never appears on this page.</p>
   <input type="hidden" name="answering" value="{self._answers.dumps([pending, str(person.id)])}">
   <fieldset><legend>Acts as</legend>{options}</fieldset>
   <p><label>Where is this running?
-  <input name="runs_on" maxlength="{LONGEST_RUNS_ON}" placeholder="work laptop"></label><br>Optional. It tells this client apart from others with the same name in <a href="/" target="_blank">your approvals</a>.</p>
+  <input name="runs_on" maxlength="{LONGEST_RUNS_ON}" placeholder="work laptop" required></label><br>It tells this client apart from others with the same name in <a href="/" target="_blank">your approvals</a>.</p>
   <button name="decision" value="approve">Approve</button>
   <button name="decision" value="deny" class="quiet">Deny</button>
 </form>"""

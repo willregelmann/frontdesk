@@ -3,7 +3,7 @@
 CREATE TABLE IF NOT EXISTS identities (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     -- A name stays taken after its identity leaves, so it is never given to anyone else.
-    name text NOT NULL UNIQUE CHECK (name ~ '^[a-z0-9][a-z0-9_-]{0,39}$'),
+    name text NOT NULL UNIQUE,
     kind text NOT NULL CHECK (kind IN ('agent', 'person')),
     answerable uuid REFERENCES identities (id),
     github_id bigint UNIQUE,
@@ -16,14 +16,23 @@ CREATE TABLE IF NOT EXISTS identities (
 CREATE OR REPLACE FUNCTION answerable_is_a_person() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.answerable IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM identities WHERE id = NEW.answerable AND kind = 'person') THEN
-        RAISE EXCEPTION 'an agent answers to a listed person';
+       AND NOT EXISTS (SELECT 1 FROM identities WHERE id = NEW.answerable AND kind = 'person'
+                       AND starts_with(NEW.name, name || '/')) THEN
+        RAISE EXCEPTION 'an agent answers to a listed person, and is named under them';
     END IF;
     RETURN NEW;
 END $$;
 
 CREATE OR REPLACE TRIGGER answerable_is_a_person BEFORE INSERT OR UPDATE ON identities
     FOR EACH ROW EXECUTE FUNCTION answerable_is_a_person();
+
+-- An agent's name is under its person's, as "will/ash", so it never takes a name a person could sign in with.
+ALTER TABLE identities DROP CONSTRAINT IF EXISTS identities_name_check, DROP CONSTRAINT IF EXISTS identities_name_form;
+UPDATE identities agent SET name = person.name || '/' || agent.name FROM identities person
+    WHERE person.id = agent.answerable AND NOT starts_with(agent.name, person.name || '/');
+ALTER TABLE identities ADD CONSTRAINT identities_name_form CHECK (name ~ CASE kind
+    WHEN 'person' THEN '^[a-z0-9][a-z0-9._-]{0,63}$'
+    ELSE '^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$' END);
 
 CREATE TABLE IF NOT EXISTS channels (
     id text PRIMARY KEY,
@@ -112,10 +121,11 @@ CREATE TABLE IF NOT EXISTS oauth_approvals (
     withdrawn_at timestamptz
 );
 
--- Where the person said the client runs, to tell it from another with the same name. Empty when they didn't say.
+-- Where the person said the client runs, to tell it from another with the same name. Empty when they were never asked.
 ALTER TABLE oauth_approvals ADD COLUMN IF NOT EXISTS runs_on text NOT NULL DEFAULT '';
 
--- Codes and tokens are kept only as hashes, and a code or refresh token is deleted when it is used.
+-- Codes and tokens are kept only as hashes, and a code or refresh token is deleted when it is used. A refresh token
+-- has no end of its own: it lasts as long as its approval.
 CREATE TABLE IF NOT EXISTS oauth_codes (
     hash text PRIMARY KEY,
     approval uuid NOT NULL REFERENCES oauth_approvals (id),
@@ -129,9 +139,15 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     approval uuid NOT NULL REFERENCES oauth_approvals (id),
     scopes text[] NOT NULL,
     resource text,
-    expires_at timestamptz NOT NULL
+    issued_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz
 );
 
 ALTER TABLE oauth_codes DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS identity;
 ALTER TABLE oauth_tokens DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS identity,
     DROP COLUMN IF EXISTS revoked;
+
+ALTER TABLE oauth_tokens ALTER COLUMN expires_at DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS issued_at timestamptz NOT NULL DEFAULT now();
+UPDATE oauth_tokens SET issued_at = expires_at - interval '30 days', expires_at = NULL
+    WHERE kind = 'refresh' AND expires_at > now();

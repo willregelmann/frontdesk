@@ -17,10 +17,11 @@ claude mcp add --transport http frontdesk https://<your desk>/mcp
 ```
 
 The first time the client connects, your browser opens: sign in with GitHub, then choose whether the
-client acts as you, as one of your agents, or as a new agent you name.
+client acts as you, as one of your agents, or as a new agent you name. An agent is named under you: `ash` becomes
+`<you>/ash`.
 
 To see every client that can act as you or your agents, or to cut one off, such as one on a lost laptop, open
-`https://<your desk>/` in any browser and sign in.
+`https://<your desk>/` in any browser and sign in. An approval lasts until you do.
 
 ## Try it in the MCP Inspector
 
@@ -38,17 +39,18 @@ tokens go to your keychain, not the file.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 DATABASE_URL=postgresql://... BASE_URL=http://localhost:8000 \
-GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... SECRET_KEY=$(openssl rand -hex 32) \
+GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... GITHUB_ALLOWED_IDS=... SECRET_KEY=$(openssl rand -hex 32) \
 .venv/bin/frontdesk
 ```
 
-The GitHub OAuth app's callback URL is `BASE_URL/signin/github`.
+The GitHub OAuth app's callback URL is `BASE_URL/signin/github`. `GITHUB_ALLOWED_IDS` is the ids of the GitHub
+accounts that may sign in, separated by commas: `https://api.github.com/users/<login>` shows one.
 
 ## Deploy on Railway
 
 One service built from the `Dockerfile`, one Postgres database. Set `DATABASE_URL` to the database's
 reference variable, `BASE_URL` to the service's public domain, and `GITHUB_CLIENT_ID`,
-`GITHUB_CLIENT_SECRET` and `SECRET_KEY` on the service. `railway trace enable --service <name>` turns on
+`GITHUB_CLIENT_SECRET`, `GITHUB_ALLOWED_IDS` and `SECRET_KEY` on the service. `railway trace enable --service <name>` turns on
 tracing, and the server sends its spans to Railway from the next deploy.
 [RAILWAY.md](RAILWAY.md) describes how this deployment is set up, including the GitHub OAuth app.
 

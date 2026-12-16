@@ -114,7 +114,7 @@ async def test_an_unlisted_channel_is_shown_only_to_members_and_the_answerable_p
 
     assert ids(await find(db, wren)) == []
     assert ids(await find(db, will)) == [channel.id]
-    assert (await find(db, will)).your_channels[0].reading_for == ["kestrel", "rook"]
+    assert (await find(db, will)).your_channels[0].reading_for == ["will/kestrel", "will/rook"]
 
 
 async def test_a_listed_channel_is_shown_with_its_description_owners_and_members(db):
@@ -132,7 +132,7 @@ async def test_agents_and_people_are_found_the_same_way_and_presence_is_never_cl
     await will.register_agent(db, "kestrel")
 
     found = {i.name: i for i in (await find(db, will)).identities}
-    assert (found["kestrel"].kind, found["kestrel"].answerable) == ("agent", "will")
+    assert (found["will/kestrel"].kind, found["will/kestrel"].answerable) == ("agent", "will")
     assert found["will"].kind == "person"
     assert {i.there for i in found.values()} == {None}
 

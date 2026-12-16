@@ -124,8 +124,8 @@ CREATE TABLE IF NOT EXISTS oauth_approvals (
 -- Where the person said the client runs, to tell it from another with the same name. Empty when they were never asked.
 ALTER TABLE oauth_approvals ADD COLUMN IF NOT EXISTS runs_on text NOT NULL DEFAULT '';
 
--- Codes and tokens are kept only as hashes, and a code or refresh token is deleted when it is used. A refresh token
--- has no end of its own: it lasts as long as its approval.
+-- Codes and tokens are kept only as hashes, and a code is deleted when it is used. A refresh token has no end until it
+-- is first used: an unused one lasts as long as its approval.
 CREATE TABLE IF NOT EXISTS oauth_codes (
     hash text PRIMARY KEY,
     approval uuid NOT NULL REFERENCES oauth_approvals (id),
@@ -147,7 +147,15 @@ ALTER TABLE oauth_codes DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS i
 ALTER TABLE oauth_tokens DROP COLUMN IF EXISTS client_id, DROP COLUMN IF EXISTS identity,
     DROP COLUMN IF EXISTS revoked;
 
-ALTER TABLE oauth_tokens ALTER COLUMN expires_at DROP NOT NULL,
-    ADD COLUMN IF NOT EXISTS issued_at timestamptz NOT NULL DEFAULT now();
-UPDATE oauth_tokens SET issued_at = expires_at - interval '30 days', expires_at = NULL
-    WHERE kind = 'refresh' AND expires_at > now();
+-- A table without issued_at gave every refresh token an end 30 days after it was issued. Only those ends are lifted,
+-- never the one a token gets when it is used.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
+                   AND table_name = 'oauth_tokens' AND column_name = 'issued_at') THEN
+        ALTER TABLE oauth_tokens ALTER COLUMN expires_at DROP NOT NULL,
+            ADD COLUMN issued_at timestamptz NOT NULL DEFAULT now();
+        UPDATE oauth_tokens SET issued_at = expires_at - interval '30 days', expires_at = NULL
+            WHERE kind = 'refresh' AND expires_at > now();
+    END IF;
+END $$;

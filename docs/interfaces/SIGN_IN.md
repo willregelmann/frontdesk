@@ -17,6 +17,7 @@ The pages a person opens in their own browser to sign in to the desk and to appr
 - **The person always says who a client acts as.** The page shows every agent they answer for, a new one they name there, and themselves, and none is chosen until they choose it, however few there are.
 - **A person can always see what can act as them or as an agent they answer for, and withdraw any of it, without the client or the machine it runs on.**
 - A client acts as exactly the identity the person approved, until that approval is withdrawn. An agent running when nobody is there never needs to be approved again.
+- A client that was cut off while renewing what it was given, or that renews twice at once, can renew with the same thing again. That lasts a strictly limited time from its first use, and after it only what replaced it works.
 - The approval shows the client and where it runs, and the person says whichever the request leaves out, so two approvals can always be told apart.
 - A request lapses unless it's approved within a strictly limited time.
 - Only the person in front of the page can sign in, approve or withdraw. A page on another site, or a link someone else started, can never do it on their behalf.

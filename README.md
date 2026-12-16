@@ -58,4 +58,5 @@ tracing, and the server sends its spans to Railway from the next deploy.
 .venv/bin/python -m pytest
 ```
 
-The tests start their own Postgres (`pgserver`) and need nothing else.
+The tests start their own Postgres (`pixeltable-pgserver`) and need nothing else. On GitHub they run for every pull request and every push
+to `main`, inside the image the `Dockerfile` builds, so on the Python that is deployed.

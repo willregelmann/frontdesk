@@ -1,0 +1,22 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image that is deployed
+        run: docker build --tag frontdesk .
+      - name: Run the tests in it
+        run: >
+          docker run --rm --user root --volume "$PWD:/repo" --workdir /repo frontdesk
+          sh -c "uv pip install --system '.[dev]' && python -m pytest"

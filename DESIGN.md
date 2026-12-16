@@ -138,7 +138,7 @@ database.
 
 ## Tests
 
-The tests run against a real Postgres started by `pgserver`, a fresh database per test, and against
+The tests run against a real Postgres started by `pixeltable-pgserver`, a fresh database per test, and against
 the whole server listening on a local port (event streams have to arrive while their request is still open): OAuth sign-in through the real endpoints, then tool calls through the
 SDK's streamable HTTP client with the bearer token it issued. GitHub is the one thing faked, at the
 edge of the process. Each test is named after the behaviour it checks, and a test of an invariant

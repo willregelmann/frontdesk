@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pgserver>=0.1.4"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "pixeltable-pgserver>=0.7,<1"]
 
 [project.scripts]
 frontdesk = "frontdesk.app:main"

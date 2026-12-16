@@ -48,6 +48,7 @@ log = logging.getLogger(__name__)
 
 SCOPE = "frontdesk"
 ACCESS_LIFETIME = timedelta(hours=1)
+RENEWAL_GRACE = timedelta(minutes=5)   # how long a refresh token still works once it has been used
 CODE_LIFETIME = timedelta(minutes=5)
 REQUEST_LIFETIME = timedelta(minutes=15)
 LONGEST_RUNS_ON = 60
@@ -235,11 +236,13 @@ class Approvals:
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
+        """New tokens under the same approval. A refresh token's first use is what gives it an end, and it works until
+        then, so a client that was cut off before it kept the new ones, or that renews twice at once, isn't locked
+        out."""
         async with self.pool.acquire() as db, db.transaction():
-            approval = await db.fetchval("DELETE FROM oauth_tokens WHERE hash = $1 RETURNING approval",
-                                         _hash(refresh_token.token))
-            if approval is None:
-                raise TokenError("invalid_grant", "that refresh token has already been used")
+            approval = await db.fetchval(
+                "UPDATE oauth_tokens SET expires_at = coalesce(expires_at, $2) WHERE hash = $1 RETURNING approval",
+                _hash(refresh_token.token), _later(RENEWAL_GRACE))
             return await self._issue(db, approval, scopes or refresh_token.scopes, refresh_token.resource)
 
     async def load_access_token(self, token: str) -> AccessToken | None:

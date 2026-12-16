@@ -30,7 +30,7 @@ A session's own channel is also its journal. An entry says what the session did,
 ## Invariants
 
 - **A host only adds.** Nothing it does changes what a message is, who can read it or what Read returns. Where a host can't do something, the message stays in its channel, to be read.
-- **The host, never the model, holds what proves the [identity](../primitives/IDENTITY.md).** One approval covers everything the host does for an agent on a machine.
+- **The host holds what proves the [identity](../primitives/IDENTITY.md), and never shows it to the model.** One approval covers everything the host does for an agent on a machine.
 - **A message reaches one session of an agent:** the one its channel belongs to or that follows it, or the main conversation while that one isn't open.
 - **A message is taken in once a turn that was shown it has finished.** One shown to a turn that never finished is shown again. A host that restarts skips nothing, and shows nothing as new that its session already took in.
 - Arriving messages are shown where a turn begins, and nowhere else. One that comes during a turn may be announced in it, for the session to read with the tools.

@@ -141,9 +141,13 @@ class Tools:
         message = {"channel": channel, "n": posted["n"], "answers": answers}
         is_entry = channel == session.channel and answers is None
         given = sessions.posted(session.id, message, arguments["text"] if is_entry else None)
-        if not given and answers is None and sessions.is_own(channel) and arguments.get("arrive") != "wait":
-            result["content"].append({"type": "text", "text": "No other session of this agent is given that message. "
-                                                              + self.host.reaching_others(session)})
+        if answers is None and sessions.is_own(channel) and arguments.get("arrive") != "wait":
+            if not given:
+                result["content"].append({"type": "text", "text": "No other session of this agent is given that message. "
+                                                                  + self.host.reaching_others(session)})
+            elif sessions.is_waiting(session.id, message):
+                result["content"].append({"type": "text", "text": "The session that message is for isn't open just now. It "
+                                                                  "is given it if it is back soon."})
 
 
 def _failed(text: str) -> dict[str, Any]:

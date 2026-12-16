@@ -1,13 +1,15 @@
 """What the agent keeps about its own sessions on this machine. One database in the plugin's data directory, shared by
 every process of every session.
 
-- A session is open while a message can start a turn in it, or a turn is in progress in it.
+- A session is here while a message can start a turn in it, or a turn is in progress in it. Sessions are restarted, so
+  what is for one stays for it until it has been away for BACK_SOON, or for MAIN_BACK if it is named as the main
+  conversation, which something else runs and brings back.
 - Each session has its own channel. Any other channel is followed by the session that last opened it, joined it or
   posted in it.
-- A message that answers one a session posted is for that session while it is open. Any other is for the session its
-  channel belongs to or is followed by, while that one is open, and otherwise for the main conversation.
-- The main conversation is the open session that is named as it. When none is, it is the one open longest of those a
-  message can start a turn in.
+- A message that answers one a session posted is for that session. Any other is for the session its channel belongs to or
+  is followed by. Once that one has been away too long, or when there is none, it is for the main conversation.
+- The main conversation is the session last named as it, or the one that /clear put in its place. When none has been
+  named, or it has been away too long, it is the session open longest of those a message can start a turn in.
 - A message is taken in by the one session it is for. The desk keeps one place in a channel for the whole agent, and it
   moves past what nobody is still to take in. What has been taken in ahead of it is kept here.
 """
@@ -29,15 +31,18 @@ from host.running import LISTENER, TOOLS, Running
 KEPT = 90 * 24 * 3600                       # seconds a session is remembered after its last turn began
 RETRY_FIRST, RETRY_LONGEST = 10, 30 * 60    # seconds before messages ring again after failed turns: doubling, and the most
 
-STARTING = 20                               # seconds a session's listener has to start in, when it has one
+BACK_SOON, MAIN_BACK = 120, 3600            # seconds a session can be away and still be given what is for it
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent (name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     process INTEGER UNIQUE,               -- the Claude Code process it runs in, until it is known to have ended
-    main INTEGER NOT NULL,                -- whether it is named as the agent's main conversation
+    main INTEGER NOT NULL DEFAULT 0,      -- whether it is the one named as the agent's main conversation
     began REAL NOT NULL,                  -- when that process began to run it
+    since REAL NOT NULL,                  -- how long it has been open, however often it was restarted
+    away REAL,                            -- when it was last found not to be here, until it is here again
+    listened INTEGER NOT NULL DEFAULT 0,  -- whether a message has been able to start a turn in it
     used REAL NOT NULL,                   -- when its last turn began
     channel TEXT UNIQUE,                  -- its own
     turn TEXT,                            -- the last to begin in it
@@ -62,6 +67,9 @@ CREATE TABLE IF NOT EXISTS taken (        -- what has been taken in, where the d
     channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (channel, n)
 );
 """
+
+
+_SINCE = "since = CASE WHEN away < ?4 THEN ?3 ELSE since END"    # as a session is here again: ?3 is now, ?4 BACK_SOON ago
 
 
 @dataclass(frozen=True)
@@ -91,14 +99,17 @@ Key = tuple[str, int]    # a message: its channel, and its number there
 
 @dataclass(frozen=True)
 class _Route:
-    by: str | None    # the session that posted the message, when one of this agent's did
-    to: str | None    # the one it is for, when there is one open for it
+    by: str | None      # the session that posted the message, when one of this agent's did
+    first: str | None   # the one it was for before any was away too long
+    to: str | None      # the one it is for
 
 
 @dataclass(frozen=True)
 class _Present:
     """Who there is now for a message to go to."""
-    open: frozenset[str]
+    here: frozenset[str]
+    kept: frozenset[str]    # those, and those that aren't away for long
+    named: str | None
     main: str | None
 
 
@@ -146,16 +157,27 @@ class Sessions:
 
     # -- sessions -------------------------------------------------------------------------------------
 
-    def began(self, id: str, process: int, main: bool) -> Session:
-        """A session is running in ``process``. One that was in the middle of a turn in another process died there, so
-        what that turn was shown was never taken in."""
+    def began(self, id: str, process: int, named: bool, cleared: bool = False) -> Session:
+        """A session is running in ``process``, named as the main conversation or not. It is there in place of the one
+        that was, when that was ``cleared``. One that was in the middle of a turn in another process died there, so what
+        that turn was shown was never taken in."""
+        now, place = time.time(), None
         with self._changing():
-            for [other] in self._rows("SELECT id FROM sessions WHERE (process = ?2) <> (id = ?1)", id, process):
+            for other, *its in self._rows("SELECT id, main, since FROM sessions WHERE (process = ?2) <> (id = ?1)", id, process):
                 self._ended(other)
+                if cleared and other != id:
+                    self._db.execute("UPDATE sessions SET away = 0 WHERE id = ?", (other,))
+                    place = its
             self._db.execute(
-                "INSERT INTO sessions (id, process, main, began, used) VALUES (?1, ?2, ?3, ?4, ?4) "
-                "ON CONFLICT (id) DO UPDATE SET process = ?2, main = ?3, used = ?4, "
-                "began = CASE WHEN process = ?2 THEN began ELSE ?4 END", (id, process, main, time.time()))
+                "INSERT INTO sessions (id, process, began, since, away, used) VALUES (?1, ?2, ?3, ?3, ?3, ?3) "
+                f"ON CONFLICT (id) DO UPDATE SET {_SINCE}, process = ?2, used = ?3, "
+                "began = CASE WHEN process = ?2 THEN began ELSE ?3 END, away = CASE WHEN process = ?2 THEN away ELSE ?3 END",
+                (id, process, now, now - BACK_SOON))
+            main, since = place or (False, None)
+            if since:
+                self._db.execute("UPDATE sessions SET since = ? WHERE id = ?", (since, id))
+            if named or main:
+                self._db.execute("UPDATE sessions SET main = (id = ?)", (id,))
         return self.session(id)
 
     def session(self, id: str) -> Session:
@@ -168,14 +190,15 @@ class Sessions:
                 self._ended(running)
 
     def _ended(self, id: str) -> None:
-        self._db.execute("UPDATE sessions SET process = NULL, in_turn = 0 WHERE id = ?", (id,))
+        self._db.execute("UPDATE sessions SET process = NULL, in_turn = 0, away = coalesce(away, ?) WHERE id = ?",
+                         (time.time(), id))
         self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
 
     def forget_old(self) -> None:
         """Let go of what nothing has used for KEPT. A message in a channel that no session has any more goes to the main
         conversation, and a session resumed after that is given another channel."""
         self.running.forget_ended()
-        open, before = json.dumps([*self._present().open]), time.time() - KEPT
+        open, before = json.dumps([*self._present().kept]), time.time() - KEPT
         with self._changing():
             self._db.execute("DELETE FROM sessions WHERE used < ? AND id NOT IN (SELECT value FROM json_each(?))",
                              (before, open))
@@ -193,19 +216,33 @@ class Sessions:
         return next((Session(*row) for row in found), None)
 
     def _present(self) -> _Present:
-        sessions = self._rows("SELECT id, process, began, in_turn, main FROM sessions WHERE process IS NOT NULL "
-                              "ORDER BY began")
-        listening = [id for id, process, *_ in sessions if self.running.has(process, LISTENER)]
-        # The tools are looked for because a process that was killed never says that its turn is over.
-        others = [id for id, process, began, in_turn, _ in sessions
-                  if (in_turn or self.can_be_woken(process, began)) and self.running.has(process, TOOLS)]
-        named = [id for id, *_, main in sessions if main and id in {*listening, *others}]
-        return _Present(open=frozenset([*listening, *others]), main=next(iter([*named, *listening]), None))
+        now, here, kept, named = time.time(), set(), [], None
+        for id, process, in_turn, main, away, listened in self._rows(
+                "SELECT id, process, in_turn, main, away, listened FROM sessions "
+                "WHERE process IS NOT NULL OR main OR away > ? ORDER BY since", now - BACK_SOON):
+            listens = process is not None and self.is_listening(process)
+            # A process that was killed never says that its turn is over.
+            if listens or (in_turn and process is not None and self.running.has(process, TOOLS)):
+                here.add(id)
+                if away is not None or listens > listened:
+                    with self._changing():
+                        self._db.execute(f"UPDATE sessions SET {_SINCE}, away = NULL, listened = max(listened, ?2) "
+                                         "WHERE id = ?1", (id, listens, now, now - BACK_SOON))
+                away = None
+            elif away is None:
+                away = now
+                with self._changing():
+                    self._db.execute("UPDATE sessions SET away = ?2 WHERE id = ?1 AND away IS NULL", (id, now))
+            if away is None or now - away < (MAIN_BACK if main else BACK_SOON):
+                kept.append((id, listens or listened))
+            named = id if main else named
+        ids = [id for id, _ in kept]
+        return _Present(here=frozenset(here), kept=frozenset(ids), named=named, main=named if named in ids else next(
+            (id for id, can_be_woken in kept if can_be_woken), None))
 
-    def can_be_woken(self, process: int, began: float) -> bool:
-        """Whether a message can start a turn in the session a Claude Code process began to run then, or may be able to
-        once its listener has started."""
-        return self.running.has(process, LISTENER) or time.time() - began < STARTING
+    def is_listening(self, process: int) -> bool:
+        """Whether a message can start a turn in the session a Claude Code process runs."""
+        return self.running.has(process, LISTENER)
 
     # -- channels -------------------------------------------------------------------------------------
 
@@ -227,7 +264,7 @@ class Sessions:
             self._db.execute("DELETE FROM followed WHERE channel = ?", (channel,))
 
     def main(self) -> Session | None:
-        """The main conversation, while one is open."""
+        """The main conversation, when there is one."""
         main = self._present().main
         return self.session(main) if main else None
 
@@ -238,9 +275,9 @@ class Sessions:
     # -- whose a message is ----------------------------------------------------------------------------
 
     def _routes(self, id: str, messages: Iterable[Message]) -> dict[Key, _Route]:
-        """Session ``id``, which asks, is open."""
+        """Session ``id``, which asks, is here."""
         messages, present = list(messages), self._present()
-        here = present.open | {id}
+        kept = present.kept | {id}
         posted = {(channel, n): session for channel, n, session in self._rows(
             "SELECT channel, n, session FROM posts WHERE (channel, n) IN "
             "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))",
@@ -253,8 +290,10 @@ class Sessions:
         for m in messages:
             channel = m["channel"]
             by, asked = (posted.get((channel, n)) for n in (m["n"], m["answers"]))
-            routes[channel, m["n"]] = _Route(by, next(
-                (s for s in (asked, has.get(channel)) if s in here and not (s == asked == by)), present.main))
+            # Nobody asks itself: a session that answers its own message is adding to it.
+            first = [s for s in (asked if asked != by else None, has.get(channel), present.named) if s]
+            routes[channel, m["n"]] = _Route(by, next(iter(first), None),
+                                             next((s for s in first if s in kept), present.main))
         return routes
 
     def is_for(self, id: str, messages: Iterable[Message]) -> set[Key]:
@@ -265,17 +304,26 @@ class Sessions:
         """Those of these messages that would only go to the session that posted them."""
         return {key for key, route in self._routes(id, messages).items() if route.by and route.to == route.by}
 
+    def stood_in_for(self, id: str, messages: Iterable[Message]) -> set[Key]:
+        """Those of these messages that were for another session, which has been away too long."""
+        return {key for key, route in self._routes(id, messages).items() if route.first not in (None, route.to)}
+
+    def is_waiting(self, id: str, message: Message) -> bool:
+        """Whether the session a message is for isn't here to be given it."""
+        [route] = self._routes(id, [message]).values()
+        return route.to is not None and route.to not in self._present().here
+
     def to_give(self, id: str, messages: Iterable[Message]) -> list[Message]:
         """Those of these messages that session ``id`` is to take in and no turn has been given."""
         messages = list(messages)
         mine, present = self.is_for(id, messages), self._present()
         given = set(self._rows(
             "SELECT channel, n FROM taken UNION SELECT channel, n FROM shown "
-            "WHERE session = ?1 OR session IN (SELECT value FROM json_each(?2))", id, json.dumps([*present.open])))
+            "WHERE session = ?1 OR session IN (SELECT value FROM json_each(?2))", id, json.dumps([*present.here])))
         return [m for m in messages if (m["channel"], m["n"]) in mine - given]
 
     def going_to(self, id: str, most: int) -> list[str]:
-        """The channels that a message for session ``id``, which is open, can come in: its own, then the ``most``
+        """The channels that a message for session ``id``, which is here, can come in: its own, then the ``most``
         recently used that it follows or has posted in, or that are the main conversation's to look after."""
         present = self._present()
         return [channel for [channel] in self._rows(
@@ -284,7 +332,7 @@ class Sessions:
             "SELECT channel, session, made, 0 FROM posts WHERE session = ?1) "
             "WHERE session = ?1 OR (?2 AND session NOT IN (SELECT value FROM json_each(?3))) "
             "GROUP BY channel ORDER BY max(own) DESC, max(used) DESC LIMIT ?4",
-            id, present.main == id, json.dumps([*present.open]), most)]
+            id, present.main == id, json.dumps([*present.kept]), most)]
 
     # -- what has been taken in -------------------------------------------------------------------------
 

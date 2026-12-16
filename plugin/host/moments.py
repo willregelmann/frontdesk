@@ -22,6 +22,7 @@ MOST_SHOWN = 6_000             # characters of messages: Claude Code takes at mo
 LONGEST_SHOWN = 4_000          # characters of one message
 RECENT = 3 * 24 * 3600         # seconds
 RECENT_ENTRIES, ENTRY_SHOWN = 5, 300
+STARTING = 20                  # seconds a session's listener has to start in. The first turn can begin before it has
 
 Give = Callable[[dict[str, Any]], None]
 
@@ -57,10 +58,10 @@ def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:
         if session.channel is None:
             parts.append(_introduction(host, session, moment["cwd"]))
             session = host.sessions.session(session.id)
-        if not host.sessions.can_be_woken(_process(), session.began):
+        if time.time() - session.began > STARTING and not host.sessions.is_listening(_process()):
             parts.append("Front Desk: nothing is listening for messages to this session, so none can start a turn in it. "
-                         "Between its turns, what comes in its channels goes to the main conversation when one is listening, "
-                         "and otherwise waits for its next turn. Restarting the session brings the listener back. So does "
+                         "What comes for it waits for its next turn, or goes to another session once this one has been idle "
+                         "for a while. Restarting the session brings the listener back. So does "
                          f"the Monitor tool, for as long as it may run, with the command: exec {host.put_command()} listen")
         if session.unentered:
             parts.append(f"Journal: turns finished since this session's last entry in {session.channel}: "
@@ -88,7 +89,8 @@ def _turn_fails(host: Host, moment: dict[str, Any], _give: Give) -> None:
 
 
 def _session_ends(host: Host, moment: dict[str, Any], _give: Give) -> None:
-    host.sessions.ended(moment["session_id"], _process())
+    if moment["reason"] != "clear":    # then its process goes on, and what begins there next takes its place
+        host.sessions.ended(moment["session_id"], _process())
 
 
 _HANDLERS = {"SessionStart": _session_starts, "UserPromptSubmit": _turn_begins, "Stop": _turn_finishes,
@@ -106,7 +108,8 @@ def _process() -> int:
 
 def _running(host: Host, moment: dict[str, Any]) -> Session:
     """The session this is a moment in. A plugin that was added to a running session has missed its start."""
-    return host.sessions.began(moment["session_id"], _process(), os.environ.get(MAIN) == moment["session_id"])
+    return host.sessions.began(moment["session_id"], _process(), os.environ.get(MAIN) == moment["session_id"],
+                               cleared=moment.get("source") == "clear")
 
 
 # -- what a session is told ---------------------------------------------------------------------------
@@ -159,15 +162,16 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
     shown, notes, left, given = [], [], MOST_SHOWN, []
     for channel, numbers in waiting.items():
         by_agents = False
-        for message in host.read(channel, start=min(numbers), limit=PAGE)["messages"]:
-            if message["n"] in numbers:
-                words = _told(host, message)
-                if len(words) > left:
-                    break
-                left -= len(words)
-                shown.append(words)
-                given.append((channel, message["n"]))
-                by_agents |= message["arrive"] == "wake" and not by_person(message)
+        messages = [m for m in host.read(channel, start=min(numbers), limit=PAGE)["messages"] if m["n"] in numbers]
+        stood_in_for = host.sessions.stood_in_for(session.id, messages)
+        for message in messages:
+            words = _told(host, message, (channel, message["n"]) in stood_in_for)
+            if len(words) > left:
+                break
+            left -= len(words)
+            shown.append(words)
+            given.append((channel, message["n"]))
+            by_agents |= message["arrive"] == "wake" and not by_person(message)
         if by_agents and len(host.unanswered_by_people(session, channel)) >= WAKINGS:
             notes.append(f"Agents have sent {WAKINGS} or more waking messages in {channel} in the last day with no person "
                          "posting in between. Until a person does, or the day passes, more of them don't wake this "
@@ -185,8 +189,8 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
             '"wake", so that it wakes them. "wait" is for what can be read later. One that needs no answer needs none.'], given
 
 
-def _told(host: Host, message: Message) -> str:
-    """A message as a session is shown it."""
+def _told(host: Host, message: Message, stands_in: bool) -> str:
+    """A message as a session is shown it, which ``stands_in`` for the one it was for or doesn't."""
     agent = host.agent
     standing = ("an agent" if message["from_kind"] == "agent" else "a session acting as this person" if not by_person(message)
                 else "the person this agent answers to" if message["from"] == host.answers_to else "a person")
@@ -195,7 +199,8 @@ def _told(host: Host, message: Message) -> str:
     sender = f"{mine} of {agent}" if message["from"] == agent else f"{message['from']} ({standing})"
     answers = f", answering {message['answers']}" if message["answers"] else ""
     heading = (f"{message['channel']} message {message['n']}, from {sender}{answers}, "
-               f"{when(datetime.fromisoformat(message['posted']))}")
+               f"{when(datetime.fromisoformat(message['posted']))}"
+               + (", for another session, which has gone, so it is this session's to deal with" if stands_in else ""))
     entry = said.entry(said.name(message["channel"], message["n"]), message["from"], agent, message["text"])
     words = said.marked(entry)
     if len(words) <= LONGEST_SHOWN:

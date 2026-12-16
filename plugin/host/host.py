@@ -75,7 +75,7 @@ class Host:
 
     def move_places(self, id: str) -> None:
         """Move the desk's place in each channel where something has been taken in, to the first message that a session
-        is still to take in. Session ``id``, which asks, is open."""
+        is still to take in. Session ``id``, which asks, is here."""
         with self.alone("moving"):
             # The desk puts a place wherever it is told, so one worked out before another session moved it would undo that.
             for channel, taken in self.sessions.taken().items():

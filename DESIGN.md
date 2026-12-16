@@ -114,10 +114,13 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   fixed number, and asks `waiting` from time to time for what has no stream. It prints a line saying who posted where, which starts a turn. The
   hook at the start of that turn shows the messages, so their words arrive one way only.
 - **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and
-  either its turn hasn't finished or it started too lately to have a listener yet. `claude -p` has no listener, and any session can lose its own: the agent can stop its background tasks,
+  its turn hasn't finished. `claude -p` has no listener, and any session can lose its own: the agent can stop its background tasks,
   and Claude Code stops some when memory is short. `/reload-plugins` doesn't bring a listener back. `desk listen` is the
   same listener, for the Monitor tool to run. Claude Code leaves a monitor running
   when it is killed, so the listener ends by itself once its parent is gone, and the lock goes with it.
+- **A session that is away.** Sessions are killed, updated and started again, and another one's listener would notice
+  within a second. So `sessions.db` keeps when each was found to be away, and what is for it goes to another only after
+  `BACK_SOON` or, for a named main conversation, `MAIN_BACK` (`host/sessions.py`).
 - **Taking in.** What a turn is shown is recorded once it has been given, and is taken in when the turn finishes. The desk
   keeps one place in a channel for the agent, and two sessions can take in messages there out of order, so
   `sessions.db` keeps what was taken in past that place. A prompt that joins a running turn is given nothing, because another hook can refuse

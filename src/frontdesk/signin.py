@@ -3,16 +3,18 @@
 The desk is the OAuth authorization server its MCP clients use. A client's authorization request
 sends the person here; they sign in with GitHub, choose who the client acts as (themselves, an agent
 they answer for, or a new agent they name, which registers it), and the client gets a code for tokens.
-Tokens go to the client's host and are kept here only as hashes.
+Tokens go to the client's host and are kept here only as hashes. A person who comes to the desk's own
+address signs in the same way, and sees and withdraws what they have approved.
 """
 
 from __future__ import annotations
 
 import hashlib
-import hmac
 import html
 import logging
 import secrets
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from urllib.parse import urlencode, urlparse
@@ -20,6 +22,7 @@ from uuid import UUID
 
 import asyncpg
 import httpx2
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import (
     AccessToken,
@@ -35,7 +38,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from frontdesk.identity import Identity
-from frontdesk.store import Refused, wake
+from frontdesk.store import Refused, storable, wake
 from frontdesk.telemetry import tracer
 
 log = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ ACCESS_LIFETIME = timedelta(hours=1)
 REFRESH_LIFETIME = timedelta(days=30)
 CODE_LIFETIME = timedelta(minutes=5)
 REQUEST_LIFETIME = timedelta(minutes=15)
+LONGEST_RUNS_ON = 60
 
 
 def _hash(token: str) -> str:
@@ -65,15 +69,22 @@ class GitHub(Protocol):
 
 
 class GitHubApp:
-    def __init__(self, client_id: str, client_secret: str):
-        self.client_id, self.client_secret = client_id, client_secret
+    def __init__(self, client_id: str, client_secret: str, transport: httpx2.AsyncBaseTransport | None = None):
+        self.client_id, self.client_secret, self.transport = client_id, client_secret, transport
 
     def authorize_url(self, state: str, redirect_uri: str) -> str:
         query = urlencode({"client_id": self.client_id, "redirect_uri": redirect_uri, "state": state, "scope": ""})
         return f"https://github.com/login/oauth/authorize?{query}"
 
     async def user(self, code: str, redirect_uri: str) -> tuple[int, str]:
-        async with httpx2.AsyncClient(timeout=15) as http:
+        try:
+            return await self._ask(code, redirect_uri)
+        except (httpx2.HTTPError, ValueError) as failure:   # no answer, or one that isn't JSON
+            log.warning("GitHub couldn't be asked who signed in: %r", failure)
+            raise Refused("GitHub isn't answering: try again in a few minutes") from failure
+
+    async def _ask(self, code: str, redirect_uri: str) -> tuple[int, str]:
+        async with httpx2.AsyncClient(timeout=15, transport=self.transport) as http:
             token = await _call(http, "POST", "https://github.com/login/oauth/access_token",
                                 headers={"Accept": "application/json"},
                                 data={"client_id": self.client_id, "client_secret": self.client_secret,
@@ -97,6 +108,18 @@ async def _call(http: httpx2.AsyncClient, method: str, url: str, **request) -> d
             span.set_attribute("error.type", str(response.status_code))
             span.set_status(StatusCode.ERROR)
         return response.json()
+
+
+@dataclass(frozen=True)
+class Approval:
+    """One client that can act as one identity right now."""
+    id: UUID
+    client: str
+    identity: UUID
+    acts_as: str
+    runs_on: str
+    approved: datetime
+    renewed: datetime | None   # when the client last got new tokens, None before its first
 
 
 class Approvals:
@@ -143,14 +166,18 @@ class Approvals:
             "DELETE FROM oauth_requests r USING oauth_clients c WHERE r.id = $1 AND r.expires_at > now() "
             "AND c.client_id = r.client_id RETURNING r.client_id, r.params, c.info", request)
 
-    async def approve(self, db: asyncpg.Connection, taken: asyncpg.Record, identity: Identity) -> str:
+    async def approve(self, db: asyncpg.Connection, taken: asyncpg.Record, identity: Identity,
+                      runs_on: str) -> str:
         """Let the client act as ``identity``. Returns where to send the person's browser back to the client."""
+        runs_on = runs_on.strip()
+        if len(runs_on) > LONGEST_RUNS_ON or not storable(runs_on):
+            raise Refused(f"say where it runs in at most {LONGEST_RUNS_ON} characters")
         params = AuthorizationParams.model_validate_json(taken["params"])
         code = secrets.token_urlsafe(32)
         async with db.transaction():
             approval = await db.fetchval(
-                "INSERT INTO oauth_approvals (client_id, identity) VALUES ($1, $2) RETURNING id",
-                taken["client_id"], identity.id)
+                "INSERT INTO oauth_approvals (client_id, identity, runs_on) VALUES ($1, $2, $3) RETURNING id",
+                taken["client_id"], identity.id, runs_on)
             await db.execute("INSERT INTO oauth_codes (hash, approval, params, expires_at) VALUES ($1, $2, $3, $4)",
                              _hash(code), approval, taken["params"], _later(CODE_LIFETIME))
         return construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
@@ -213,12 +240,33 @@ class Approvals:
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         """Withdraw the approval the token belongs to, and with it every other token given under it."""
-        async with self.pool.acquire() as db, db.transaction():
-            identity = await db.fetchval(
-                "UPDATE oauth_approvals SET withdrawn_at = now() WHERE withdrawn_at IS NULL "
-                "AND id = (SELECT approval FROM oauth_tokens WHERE hash = $1) RETURNING identity", _hash(token.token))
-            if identity is not None:
-                await wake(db, str(identity))
+        async with self.pool.acquire() as db:
+            approval = await db.fetchval("SELECT approval FROM oauth_tokens WHERE hash = $1", _hash(token.token))
+            if approval is not None:
+                await self.withdraw(db, [approval])
+
+    async def withdraw(self, db: asyncpg.Connection, approvals: Iterable[UUID]) -> None:
+        """End these approvals, every code and token under them, and the streams open on them."""
+        async with db.transaction():
+            for row in await db.fetch("UPDATE oauth_approvals SET withdrawn_at = now() WHERE withdrawn_at IS NULL "
+                                      "AND id = ANY($1) RETURNING identity", list(approvals)):
+                await wake(db, str(row["identity"]))
+
+    async def standing(self, db: asyncpg.Connection, person: Identity) -> list[Approval]:
+        """Everything that can act as this person, or as an agent they answer for, newest first."""
+        rows = await db.fetch(
+            "SELECT a.id, a.identity, a.runs_on, a.approved_at, c.info, i.name, t.runs_out FROM oauth_approvals a "
+            "JOIN oauth_clients c ON c.client_id = a.client_id "
+            "JOIN identities i ON i.id = a.identity AND i.left_at IS NULL "
+            "LEFT JOIN (SELECT approval, max(expires_at) FILTER (WHERE kind = 'refresh') AS runs_out "
+            "           FROM oauth_tokens WHERE expires_at > now() GROUP BY approval) t ON t.approval = a.id "
+            "WHERE a.withdrawn_at IS NULL AND (i.id = $1 OR i.answerable = $1) AND (t.approval IS NOT NULL "
+            "OR EXISTS (SELECT 1 FROM oauth_codes o WHERE o.approval = a.id AND o.expires_at > now())) "
+            "ORDER BY a.approved_at DESC, a.id", person.id)
+        return [Approval(id=row["id"], client=_called(OAuthClientInformationFull.model_validate_json(row["info"])),
+                         identity=row["identity"], acts_as=row["name"], runs_on=row["runs_on"],
+                         approved=row["approved_at"],
+                         renewed=row["runs_out"] and row["runs_out"] - REFRESH_LIFETIME) for row in rows]
 
     async def _live(self, db: asyncpg.Connection | asyncpg.Pool, token: str, kind: str) -> asyncpg.Record | None:
         """The token and who it acts as, while it hasn't run out, its approval stands and the identity is listed."""
@@ -240,45 +288,74 @@ class Approvals:
                           scope=" ".join(scopes), refresh_token=refresh)
 
 
+def _called(client: OAuthClientInformationFull) -> str:
+    return client.client_name or "An MCP client"
+
+
 class Pages:
-    """The pages a person sees: sign in with GitHub, then approve the client."""
+    """The pages a person sees: sign in with GitHub, then approve a client, or see what they have approved."""
 
     def __init__(self, approvals: Approvals, github: GitHub, secret: str):
-        self.approvals, self.github, self.secret = approvals, github, secret.encode()
+        self.approvals, self.github = approvals, github
+        # What the browser carries between pages is signed and runs out, and what is signed for one use is no good
+        # for another.
+        self._arrivals, self._answers, self._visits = (
+            URLSafeTimedSerializer(secret, salt=use) for use in ("sign-in", "approve", "withdraw"))
 
     @property
     def _callback(self) -> str:
         return f"{self.approvals.base_url}/signin/github"
 
-    def _sign(self, *parts: str) -> str:
-        """Binds the approval form to the person GitHub vouched for; the pending request itself runs out."""
-        return hmac.new(self.secret, "\n".join(parts).encode(), hashlib.sha256).hexdigest()
+    def _to_github(self, pending: str | None) -> Response:
+        """Sign in with GitHub, to answer a client's pending request or, with none, to see one's approvals."""
+        return RedirectResponse(self.github.authorize_url(self._arrivals.dumps(pending), self._callback),
+                                status_code=302)
+
+    async def visit(self, request: Request) -> Response:
+        return self._to_github(None)
 
     async def start(self, request: Request) -> Response:
         pending = request.query_params.get("request", "")
         if await self.approvals.request(pending) is None:
             return _failed("that sign-in has expired: start again from your MCP client")
-        return RedirectResponse(self.github.authorize_url(pending, self._callback), status_code=302)
+        return self._to_github(pending)
 
     async def github_returned(self, request: Request) -> Response:
-        pending, code = request.query_params.get("state", ""), request.query_params.get("code")
-        found = await self.approvals.request(pending)
-        if found is None:
-            return _failed("that sign-in has expired: start again from your MCP client")
-        if not code:
-            return _failed(f"GitHub didn't sign you in: {request.query_params.get('error', 'no code')}")
         try:
+            pending = _unsealed(self._arrivals, request.query_params.get("state", ""))
+            found = None if pending is None else await self.approvals.request(pending)
+            if pending is not None and found is None:
+                raise Refused("that sign-in has expired: start again from your MCP client")
+            code = request.query_params.get("code")
+            if not code:
+                raise Refused(f"GitHub didn't sign you in: {request.query_params.get('error', 'no code')}")
             github_id, login = await self.github.user(code, self._callback)
             async with self.approvals.pool.acquire() as db:
                 person = await Identity.sign_in(db, github_id, login)
-                agents = await person.agents(db)
+                if found is None:
+                    return _approvals_page(self._visits.dumps(str(person.id)),
+                                           person, await self.approvals.standing(db, person))
+                return self._approval_page(pending, found[0], person, await person.agents(db))
         except Refused as refusal:
             return _failed(str(refusal))
-        return self._approval_page(pending, found[0], person, agents)
+
+    async def withdraw(self, request: Request) -> Response:
+        form = await request.form()
+        visit, ticked = str(form.get("visit", "")), form.getlist("approval")
+        try:
+            person_id = UUID(_unsealed(self._visits, visit))
+        except Refused as refusal:
+            return _failed(str(refusal))
+        async with self.approvals.pool.acquire() as db:
+            person = await Identity.get(db, person_id)
+            if person is None:
+                return _failed("you are no longer listed")
+            chosen = [a for a in await self.approvals.standing(db, person) if str(a.id) in ticked]
+            await self.approvals.withdraw(db, [a.id for a in chosen])
+            return _approvals_page(visit, person, await self.approvals.standing(db, person), chosen)
 
     def _approval_page(self, pending: str, client: OAuthClientInformationFull, person: Identity,
                        agents: list[Identity], error: str = "") -> Response:
-        signature = self._sign(pending, str(person.id))
         choices = [("self", f"You, <b>{html.escape(person.name)}</b>", True)]
         choices += [(f"agent:{a.id}", f"Your agent <b>{html.escape(a.name)}</b>", False) for a in agents]
         options = "".join(
@@ -287,17 +364,17 @@ class Pages:
         options += ('<label class="choice"><input type="radio" name="as" value="new"> A new agent named '
                     '<input name="new_name" placeholder="ash" pattern="[a-z0-9][a-z0-9_-]{0,39}" '
                     'aria-label="New agent name">, answering to you</label>')
-        client_name = html.escape(client.client_name or "An MCP client")
+        client_name = html.escape(_called(client))
         body = f"""
 <h1>Approve {client_name}</h1>
 <p>{client_name} wants to use Front Desk. Choose who it acts as. What it is given goes to the program
 that runs it, never to the model, and never appears on this page.</p>
 {f'<p class="error">{html.escape(error)}</p>' if error else ''}
 <form method="post" action="/signin/approve">
-  <input type="hidden" name="request" value="{html.escape(pending)}">
-  <input type="hidden" name="person" value="{person.id}">
-  <input type="hidden" name="signature" value="{signature}">
+  <input type="hidden" name="answering" value="{self._answers.dumps([pending, str(person.id)])}">
   <fieldset><legend>Acts as</legend>{options}</fieldset>
+  <p><label>Where is this running?
+  <input name="runs_on" maxlength="{LONGEST_RUNS_ON}" placeholder="work laptop"></label><br>Optional. It tells this client apart from others with the same name in <a href="/" target="_blank">your approvals</a>.</p>
   <button name="decision" value="approve">Approve</button>
   <button name="decision" value="deny" class="quiet">Deny</button>
 </form>"""
@@ -305,9 +382,10 @@ that runs it, never to the model, and never appears on this page.</p>
 
     async def decide(self, request: Request) -> Response:
         form = await request.form()
-        pending, person_id = str(form.get("request", "")), str(form.get("person", ""))
-        if not hmac.compare_digest(str(form.get("signature", "")), self._sign(pending, person_id)):
-            return _failed("that approval was changed: start again from your MCP client")
+        try:
+            pending, person_id = _unsealed(self._answers, str(form.get("answering", "")))
+        except Refused as refusal:
+            return _failed(str(refusal))
         if form.get("decision") != "approve":
             back = await self.approvals.deny(pending)
             return RedirectResponse(back, status_code=302) if back else _failed("nothing was approved")
@@ -323,7 +401,7 @@ that runs it, never to the model, and never appears on this page.</p>
                     if taken is None:
                         return _failed("that approval has expired: start again from your MCP client")
                     acting = await self._chosen(db, person, str(form.get("as", "")), str(form.get("new_name", "")))
-                    back = await self.approvals.approve(db, taken, acting)
+                    back = await self.approvals.approve(db, taken, acting, str(form.get("runs_on", "")))
             except Refused as refusal:
                 client = OAuthClientInformationFull.model_validate_json(taken["info"])
                 return self._approval_page(pending, client, person, await person.agents(db), str(refusal))
@@ -342,10 +420,54 @@ that runs it, never to the model, and never appears on this page.</p>
                       else "choose who the client acts as")
 
 
+def _unsealed(serializer: URLSafeTimedSerializer, sealed: str):
+    try:
+        return serializer.loads(sealed, max_age=int(REQUEST_LIFETIME.total_seconds()))
+    except BadSignature as bad:
+        raise Refused("that page has expired: start again") from bad
+
+
+def _approvals_page(visit: str, person: Identity, standing: list[Approval],
+                    withdrawn: list[Approval] | None = None) -> Response:
+    """What can act as the person or their agents. ``withdrawn`` is what they just withdrew, None when they haven't
+    asked to."""
+    def described(approval: Approval) -> str:
+        acts_as = "you" if approval.identity == person.id else f"your agent <b>{html.escape(approval.acts_as)}</b>"
+        where = f", on {html.escape(approval.runs_on)}" if approval.runs_on else ""
+        return f"<b>{html.escape(approval.client)}</b> as {acts_as}{where}"
+
+    def day(when: datetime) -> str:
+        return f"{when.day} {when:%b %Y}"
+
+    said = ""
+    if withdrawn is not None:
+        said = "".join(f"<li>{described(a)}</li>" for a in withdrawn)
+        said = f'<div role="status"><p>Withdrawn:</p><ul>{said}</ul></div>' if said else (
+            '<p role="status">Nothing was withdrawn.</p>')
+    rows = "".join(
+        f'<label class="choice"><input type="checkbox" name="approval" value="{a.id}"> {described(a)}<br>'
+        f"<small>Approved {day(a.approved)}, "
+        f"{f'last renewed {day(a.renewed)}' if a.renewed else 'not used yet'}</small></label>" for a in standing)
+    body = f"""
+<h1>Your approvals</h1>
+<p>Signed in as <b>{html.escape(person.name)}</b>. {'These clients can act as you or as an agent you answer for.'
+   if standing else 'No client can act as you or as an agent you answer for.'}</p>
+{said}"""
+    if standing:
+        body += f"""
+<form method="post" action="/signin/withdraw">
+  <input type="hidden" name="visit" value="{html.escape(visit)}">
+  <fieldset><legend>Choose what to withdraw</legend>{rows}</fieldset>
+  <button>Withdraw</button>
+</form>
+<p>Withdrawing ends a client's access at once. It needs a new approval to come back.</p>"""
+    return HTMLResponse(_page("Your approvals", body))
+
+
 def _failed(reason: str) -> Response:
     log.info("sign-in not completed: %s", reason)
     body = (f"<h1>Sign-in couldn't be completed</h1><p>{html.escape(reason)}</p>"
-            "<p>Nothing was given to the client.</p>")
+            "<p>Nothing was approved or withdrawn.</p>")
     return HTMLResponse(_page("Sign-in failed", body), status_code=400)
 
 
@@ -360,7 +482,8 @@ main{{max-width:34em;margin:0 auto;padding:48px 20px}}
 h1{{font-size:34px;line-height:1.1;margin:0 0 16px}}
 fieldset{{border:1px solid var(--rule);border-radius:8px;padding:12px 16px;margin:20px 0}}
 .choice{{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}}.choice:last-child{{border:0}}
-input[name=new_name]{{font:inherit;font-size:16px;padding:4px 8px;width:9em}}
+input[name=new_name],input[name=runs_on]{{font:inherit;font-size:16px;padding:4px 8px;width:9em}}
+a{{color:var(--pru)}}
 button{{font:inherit;padding:10px 20px;border-radius:6px;border:1px solid var(--pru);background:var(--pru);color:var(--bg);min-height:44px}}
 button.quiet{{background:none;color:var(--pru);margin-left:8px}}
 .error{{color:var(--car)}}

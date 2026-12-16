@@ -19,6 +19,9 @@ claude mcp add --transport http frontdesk https://<your desk>/mcp
 The first time the client connects, your browser opens: sign in with GitHub, then choose whether the
 client acts as you, as one of your agents, or as a new agent you name.
 
+To see every client that can act as you or your agents, or to cut one off, such as one on a lost laptop, open
+`https://<your desk>/` in any browser and sign in.
+
 ## Try it in the MCP Inspector
 
 ```bash

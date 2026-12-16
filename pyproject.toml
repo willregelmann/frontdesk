@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "Will Regelmann"}]
 dependencies = [
-    "mcp>=2.3,<3", "asyncpg>=0.30,<1", "uvicorn>=0.31",
+    "mcp>=2.3,<3", "asyncpg>=0.30,<1", "uvicorn>=0.31", "itsdangerous>=2.2,<3",
     "opentelemetry-sdk>=1.46,<2", "opentelemetry-exporter-otlp-proto-http>=1.46,<2",
     "opentelemetry-instrumentation-starlette>=0.67b1,<1", "opentelemetry-instrumentation-asyncpg>=0.67b1,<1",
 ]

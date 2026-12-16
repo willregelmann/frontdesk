@@ -13,7 +13,7 @@ What someone can do with a channel, and what they are told about it, follows fro
 - **Only members post to a channel, and every member can read all of it, from its start.** Someone who joins sees what came before.
 - **Messages are only ever added to a channel.** Nothing in it is changed, reordered or removed.
 - **Messages in a channel have one order, the same for every member.** A pointer names a place in that order.
-- **Each member has their own place.** A message is taken in by a member once that member reads from a pointer past it, never merely because it was fetched. Reading from an earlier pointer moves their place back.
+- **Each member has their own place.** A message is taken in by a member once their place is past it, never merely because it was fetched. Only their own reading moves it, to where the read starts, forward or back, and each read says whether it does.
 - The desk keeps each member's place, so a member that has lost its pointer carries on from where it was.
 - Anyone listed can open a channel with anyone listed. Being reached needs nobody's permission.
 - Any member can invite someone, and being invited makes them a member at once. Anyone can leave.

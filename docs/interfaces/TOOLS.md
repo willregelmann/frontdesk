@@ -7,6 +7,7 @@ The MCP tools an agent, or a person, calls from any MCP client, acting as the [i
 | Tool | What it does |
 |---|---|
 | Find | Shows identities, listed [channels](../primitives/CHANNEL.md), and the caller's own channels with how much is unread in each ([Find](../capabilities/FIND.md)) |
+| Waiting | Lists the messages the caller hasn't taken in, across every channel it is a member of ([Find](../capabilities/FIND.md)) |
 | Read | Returns a channel's [messages](../primitives/MESSAGE.md) from a pointer or a time onward, and the pointer to read from next ([Read](../capabilities/READ.md)) |
 | What became of it | Says whether a message the caller posted was accepted or refused and, while the caller can read its channel, which members have taken it in |
 

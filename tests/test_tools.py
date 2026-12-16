@@ -36,6 +36,23 @@ async def test_the_tools_are_the_same_on_every_client_and_never_take_the_sender_
     assert not parameters & {"from", "sender", "as", "identity", "token", "secret", "password"}
 
 
+async def test_what_is_waiting_says_who_sent_it_how_it_arrives_and_whom_it_is_for(desk):
+    ash, wren = await desk.access("ash", 1), await desk.access("wren", 2)
+
+    async with desk.mcp(ash) as client:
+        channel = body(await client.call_tool("open", {"members": ["wren"]}))["channel"]
+        await client.call_tool("post", {"channel": channel, "text": "when you can", "arrive": "wait",
+                                        "for_members": ["wren"], "session": "ash's second window"})
+    async with desk.mcp(wren) as client:
+        found = body(await client.call_tool("waiting", {"session": "s1", "places": {channel: 1}}))
+        [message] = body(await client.call_tool("read", {"channel": channel}))["messages"]
+
+    [waits] = found["messages"]
+    assert (waits["channel"], waits["n"], waits["from"], waits["from_kind"]) == (channel, 1, "ash", "person")
+    assert (waits["arrive"], waits["for"], waits["session"]) == ("wait", [found["you"]], "ash's second window")
+    assert "text" not in waits and waits == {field: message[field] for field in waits}
+
+
 async def test_a_tool_that_failed_says_it_failed(desk):
     async with desk.mcp(await desk.access("ash", 1)) as client:
         refused = await client.call_tool("post", {"channel": "ch_nowhere", "text": "hello?"})

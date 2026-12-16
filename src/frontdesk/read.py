@@ -49,15 +49,16 @@ async def _page(db: asyncpg.Connection, target: Channel, start: int, limit: int)
 
 
 async def read(db: asyncpg.Connection, reader: Identity, channel: str, *, start: int | None = None,
-               since: datetime | None = None, limit: int = 50) -> Page:
+               since: datetime | None = None, limit: int = 50, keep_place: bool = False) -> Page:
     """Messages from ``start``, from ``since``, or from where the reader left off. A member's place moves to
-    where this read starts: everything before it is now taken in. Someone reading as answerable for a member
-    moves no place."""
+    where this read starts: everything before it is now taken in. With ``keep_place`` it stays where it is. Someone
+    reading as answerable for a member moves no place."""
     target = await Channel.readable(db, reader, channel)
     if since is not None:
         start = await target.first_since(db, since)
     elif start is None:
         start = target.place or 1
     page = await _page(db, target, start, limit)
-    await Channel.move_place(db, reader, channel, page.start)
+    if not keep_place:
+        await Channel.move_place(db, reader, channel, page.start)
     return page

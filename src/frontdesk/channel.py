@@ -7,7 +7,7 @@ operation names who is asking and which channel, and works out their standing fr
 from __future__ import annotations
 
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -18,7 +18,7 @@ from uuid import UUID
 import asyncpg
 
 from frontdesk.identity import Identity
-from frontdesk.message import Message
+from frontdesk.message import ENVELOPE, Envelope, Message, named_session
 from frontdesk.store import Closed, NoChannel, Refused, storable, wake
 
 
@@ -94,10 +94,19 @@ class Channel:
         return channel
 
     @classmethod
-    async def known_to(cls, db: asyncpg.Connection, who: Identity) -> list[Listing]:
+    async def known_to(cls, db: asyncpg.Connection, who: Identity, session: str | None = None) -> list[Listing]:
         """Every channel ``who`` can read, and every listed one they could join."""
-        rows = await db.fetch(_LISTINGS, who.id)
+        rows = await db.fetch(_LISTINGS, who.id, named_session(session))
         return [Listing._from(row) for row in rows]
+
+    @classmethod
+    async def waiting_for(cls, db: asyncpg.Connection, who: Identity, session: str | None, places: Mapping[str, int],
+                          limit: int) -> list[Envelope]:
+        """The newest messages ``who`` hasn't taken in, newest first, from every channel they are a member of.
+        ``places`` stand in for the places the desk keeps in the channels it names. Moves nobody's place."""
+        known = {id: place for id, place in places.items() if storable(id)}
+        rows = await db.fetch(_WAITING, who.id, named_session(session), list(known), list(known.values()), limit)
+        return [Envelope.from_row(row) for row in rows]
 
     @classmethod
     @asynccontextmanager
@@ -212,7 +221,7 @@ class Channel:
 
     @classmethod
     async def append(cls, db: asyncpg.Connection, sender: Identity, id: str, text: str, *, answers: int | None,
-                     arrive: str, for_members: list[Identity]) -> UUID:
+                     arrive: str, for_members: list[Identity], session: str | None) -> UUID:
         """Add a message at the end, in the one order every member reads. Returns the message's id."""
         async with cls._changing(db, sender, id) as channel:
             channel._refuse_unless_member("post")
@@ -225,7 +234,8 @@ class Channel:
             if answers is not None and not 1 <= answers < channel.end:
                 raise Refused(f"there is no message {answers} in {id} for it to answer")
             message = await Message.add(db, id, channel.end, sender.id, text, answers=answers, arrive=arrive,
-                                        for_members=[i.id for i in for_members], sender_place=channel.place)
+                                        for_members=[i.id for i in for_members], sender_place=channel.place,
+                                        session=session)
             await db.execute("UPDATE channels SET last_seq = $2 WHERE id = $1", id, channel.end)
             return message
 
@@ -262,7 +272,13 @@ class Listing(Channel):
     """A channel as it is shown to someone looking for one."""
     owners: list[str]
     members: list[str]
-    unread: int | None    # for a member: messages from others they haven't taken in
+    unread: int | None    # for a member: what is waiting for them
+
+
+def _waits(place: str) -> str:
+    """Whether a message m is waiting for identity $1, in its session $2, when their place in its channel is
+    ``place``. Their own message is, when both it and they say which session they are and the two differ."""
+    return f"m.seq >= {place} AND (m.sender <> $1 OR m.session <> $2)"
 
 
 _LISTINGS = f"""
@@ -272,9 +288,20 @@ _LISTINGS = f"""
            ARRAY(SELECT i.name FROM members m JOIN identities i ON i.id = m.identity
                  WHERE m.channel = seen.id AND m.left_at IS NULL ORDER BY i.name) AS members,
            CASE WHEN seen.place IS NOT NULL THEN (
-               SELECT count(*) FROM messages
-               WHERE channel = seen.id AND seq >= seen.place AND sender <> $1) END AS unread
+               SELECT count(*) FROM messages m WHERE m.channel = seen.id AND {_waits("seen.place")}) END AS unread
     FROM ({_SEEN}) seen
     WHERE seen.standing <> 'outsider' OR (seen.listed AND NOT seen.closed)
     ORDER BY seen.id
+"""
+
+_WAITING = f"""
+    SELECT {ENVELOPE}
+    FROM members me
+    LEFT JOIN unnest($3::text[], $4::bigint[]) AS own (channel, place) ON own.channel = me.channel
+    CROSS JOIN LATERAL (
+        SELECT * FROM messages m WHERE m.channel = me.channel AND {_waits("coalesce(own.place, me.place)")}
+        ORDER BY m.seq DESC LIMIT $5) m
+    JOIN identities s ON s.id = m.sender
+    WHERE me.identity = $1 AND me.left_at IS NULL
+    ORDER BY m.posted_at DESC, m.channel, m.seq DESC LIMIT $5
 """

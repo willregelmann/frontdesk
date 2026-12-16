@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (channel, identity)
 );
 
+CREATE INDEX IF NOT EXISTS members_identity ON members (identity) WHERE left_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS messages (
     id uuid PRIMARY KEY,
     channel text NOT NULL REFERENCES channels (id),
@@ -72,6 +74,9 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS messages_posted_at ON messages (channel, posted_at);
+
+-- Which of its sessions the sender says posted this. Nothing checks it. Null when the sender didn't say.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS session text;
 
 CREATE OR REPLACE FUNCTION messages_are_only_added() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

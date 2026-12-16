@@ -26,9 +26,10 @@ class Posted:
 
 
 async def post(db: asyncpg.Connection, sender: Identity, channel: str, text: str, *, answers: int | None = None,
-               arrive: str = WAKE, for_members: list[str] | None = None, attempt: str | None = None) -> Posted:
-    """Post a message. ``attempt`` is the sender's own name for this attempt: posting again under it returns the
-    first outcome and never adds a second message."""
+               arrive: str = WAKE, for_members: list[str] | None = None, attempt: str | None = None,
+               session: str | None = None) -> Posted:
+    """Post a message. ``session`` is which of its sessions the sender says is posting. ``attempt`` is the sender's
+    own name for this attempt: posting again under it returns the first outcome and never adds a second message."""
     attempt = str(uuid4()) if attempt is None else attempt
     record = ("INSERT INTO attempts (sender, name_hash, channel, state, reason, message) "
               "VALUES ($1, $2, $3, $4, $5, $6)")
@@ -36,7 +37,7 @@ async def post(db: asyncpg.Connection, sender: Identity, channel: str, text: str
         async with db.transaction():
             named = await Identity.resolve(db, for_members or [])
             message = await Channel.append(db, sender, channel, text, answers=answers, arrive=arrive,
-                                           for_members=named)
+                                           for_members=named, session=session)
             await db.execute(record, sender.id, _hash(attempt), channel, "accepted", None, message)
     except asyncpg.UniqueViolationError:
         pass   # this attempt already has an outcome, and undoing this one leaves that as its record

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Self
 from uuid import UUID
 
 import asyncpg
@@ -12,39 +13,58 @@ from frontdesk.store import Refused, storable
 
 WAKE, WAIT = "wake", "wait"
 
-SELECT = """
-    SELECT m.id, m.channel, m.seq, m.sender, s.name AS sender_name, s.kind AS sender_kind, m.text,
-           m.answers, a.seq AS answers_seq, m.arrive, m.sender_place, m.posted_at,
-           ARRAY(SELECT name FROM identities WHERE id = ANY (m.for_members) ORDER BY name) AS for_names
+LONGEST_SESSION = 200
+
+# An envelope's fields, from a message m and its sender s.
+ENVELOPE = """
+    m.channel, m.seq, m.sender, s.name AS sender_name, s.kind AS sender_kind, m.session, m.arrive, m.posted_at,
+    ARRAY(SELECT name FROM identities WHERE id = ANY (m.for_members) ORDER BY name) AS for_names
+"""
+
+SELECT = f"""
+    SELECT {ENVELOPE}, m.id, m.text, m.answers, a.seq AS answers_seq, m.sender_place
     FROM messages m
     JOIN identities s ON s.id = m.sender
     LEFT JOIN messages a ON a.id = m.answers
 """
 
 
+def named_session(session: str | None) -> str | None:
+    """The label a session goes by, if it can be one. It is the caller's own word, and means nothing to the desk."""
+    if session is not None and not (0 < len(session) <= LONGEST_SESSION and storable(session)):
+        raise Refused(f"a session is 1 to {LONGEST_SESSION} characters, without NUL or half of a surrogate pair")
+    return session
+
+
 @dataclass(frozen=True)
-class Message:
-    id: UUID
+class Envelope:
+    """Everything about a message but what it says."""
     channel: str
     seq: int
     sender: UUID
     sender_name: str
     sender_kind: str
-    text: str
-    answers: UUID | None
-    answers_seq: int | None
+    session: str | None   # which of its sessions the sender says this is from
     arrive: str
     for_names: list[str]
-    sender_place: int
     posted_at: datetime
 
     @classmethod
-    def _from(cls, row: asyncpg.Record) -> Message:
+    def from_row(cls, row: asyncpg.Record) -> Self:
         return cls(**{field: row[field] for field in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class Message(Envelope):
+    id: UUID
+    text: str
+    answers: UUID | None
+    answers_seq: int | None
+    sender_place: int
 
     @staticmethod
     async def add(db: asyncpg.Connection, channel: str, seq: int, sender: UUID, text: str, *, answers: int | None,
-                  arrive: str, for_members: list[UUID], sender_place: int) -> UUID:
+                  arrive: str, for_members: list[UUID], sender_place: int, session: str | None) -> UUID:
         """Add a message at its place in a channel. Only the channel knows what that place is."""
         if arrive not in (WAKE, WAIT):
             raise Refused("arrive is 'wake' or 'wait'")
@@ -53,12 +73,13 @@ class Message:
         if not storable(text):
             raise Refused("a message's text can't contain NUL or half of a surrogate pair")
         return await db.fetchval(
-            "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place) "
+            "INSERT INTO messages (id, channel, seq, sender, text, answers, arrive, for_members, sender_place, session) "
             "VALUES (gen_random_uuid(), $1, $2, $3, $4, (SELECT id FROM messages WHERE channel = $1 AND seq = $5), "
-            "$6, $7, $8) RETURNING id", channel, seq, sender, text, answers, arrive, for_members, sender_place)
+            "$6, $7, $8, $9) RETURNING id", channel, seq, sender, text, answers, arrive, for_members, sender_place,
+            named_session(session))
 
     @classmethod
     async def in_channel(cls, db: asyncpg.Connection, channel: str, start: int, limit: int) -> list[Message]:
         rows = await db.fetch(SELECT + " WHERE m.channel = $1 AND m.seq >= $2 ORDER BY m.seq LIMIT $3",
                               channel, start, limit)
-        return [cls._from(row) for row in rows]
+        return [cls.from_row(row) for row in rows]

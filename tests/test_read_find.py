@@ -6,9 +6,9 @@ import pytest
 from conftest import person
 
 from frontdesk.channel import Channel
-from frontdesk.find import find
+from frontdesk.find import find, waiting
 from frontdesk.identity import Identity
-from frontdesk.post import post
+from frontdesk.post import post, what_became
 from frontdesk.read import read
 from frontdesk.store import Refused
 
@@ -142,3 +142,85 @@ async def test_looking_up_a_name_nobody_could_have_finds_nobody(db):
 
     for name in ("a\x00b", "half a \ud83d"):
         assert (await find(db, ash, name)).identities == []
+
+
+async def test_what_is_waiting_is_every_message_not_taken_in_across_the_finders_own_channels(db):
+    ash, wren, will = await person(db, "ash"), await person(db, "wren"), await person(db, "will")
+    rook = await will.register_agent(db, "rook")
+    one, two, left = [await Channel.open(db, ash, [wren]) for _ in range(3)]
+    for channel in (one, two, left, await Channel.open(db, ash, [], listed=True), await Channel.open(db, ash, [rook])):
+        await post(db, ash, channel.id, "read by then")
+        await post(db, ash, channel.id, "not yet")
+    await read(db, wren, one.id, start=2)
+    await Channel.leave(db, wren, left.id)
+
+    assert {(m.channel, m.seq) for m in (await waiting(db, wren)).messages} == {(one.id, 2), (two.id, 1), (two.id, 2)}
+    assert (await waiting(db, will)).messages == []
+
+
+async def test_asking_what_is_waiting_moves_nobodys_place(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    channel = await Channel.open(db, ash, [wren])
+    said = await post(db, ash, channel.id, "hello")
+
+    first = await waiting(db, wren, places={channel.id: 2})
+    again = await waiting(db, wren)
+
+    assert (len(first.messages), len(again.messages)) == (0, 1)
+    assert (await what_became(db, ash, said.attempt)).not_yet == ["wren"]
+
+
+async def test_what_is_waiting_comes_newest_first_and_says_when_some_were_left_out(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    busy, quiet = await Channel.open(db, ash, [wren]), await Channel.open(db, ash, [wren])
+    for n in range(3):
+        await post(db, ash, busy.id, str(n))
+    await post(db, ash, quiet.id, "last")
+
+    some, every = await waiting(db, wren, limit=2), await waiting(db, wren, limit=4)
+
+    assert ([(m.channel, m.seq) for m in some.messages], some.more) == ([(quiet.id, 1), (busy.id, 3)], True)
+    assert (len(every.messages), every.more) == (4, False)
+
+
+async def test_what_one_session_posts_is_waiting_for_another_of_the_same_identity_and_not_for_itself(db):
+    ash = await person(db, "ash")
+    channel = await Channel.open(db, ash, [])
+    await post(db, ash, channel.id, "from one", session="one")
+    await post(db, ash, channel.id, "from two", session="two")
+    await post(db, ash, channel.id, "from who knows")
+
+    async def waits_for(session):
+        [mine] = (await find(db, ash, session=session)).your_channels
+        found = [m.session for m in (await waiting(db, ash, session=session)).messages]
+        assert mine.unread == len(found), "find counts what waiting lists"
+        return found
+
+    assert [await waits_for(session) for session in ("one", "two", None)] == [["two"], ["one"], []]
+
+
+async def test_a_session_keeping_its_own_pointer_reads_and_asks_from_it_without_moving_the_shared_place(db):
+    ash, wren = await person(db, "ash"), await person(db, "wren")
+    channel = await Channel.open(db, wren, [ash])
+    for text in ("one", "two", "three"):
+        await post(db, wren, channel.id, text)
+    await read(db, ash, channel.id, start=3)
+
+    behind = await waiting(db, ash, places={channel.id: 2})
+    page = await read(db, ash, channel.id, start=2, keep_place=True)
+    caught_up = await waiting(db, ash, places={channel.id: page.next})
+
+    assert [m.seq for m in behind.messages] == [3, 2] and [m.text for m in page.messages] == ["two", "three"]
+    assert caught_up.messages == []
+    assert [m.text for m in (await read(db, ash, channel.id)).messages] == ["three"], "the shared place stayed"
+
+
+async def test_a_session_label_the_desk_cant_keep_is_refused(db):
+    ash = await person(db, "ash")
+    channel = await Channel.open(db, ash, [])
+
+    for label in ("", "a\x00b", "half a \ud83d", "x" * 1000):
+        assert (await post(db, ash, channel.id, "hello", session=label)).state == "refused"
+        for asking in (waiting(db, ash, session=label), find(db, ash, session=label)):
+            with pytest.raises(Refused):
+                await asking

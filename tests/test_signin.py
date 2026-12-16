@@ -358,7 +358,7 @@ async def test_an_approvals_page_left_open_stops_working(desk, monkeypatch):
     token = await desk.access("will", 1)
     page = await desk.approvals("will", 1)
     now = time.time
-    monkeypatch.setattr(time, "time", lambda: now() + 3600)
+    monkeypatch.setattr(time, "time", lambda: now() + 1800)
 
     late = await desk.withdraw(page, *shown(page))
 

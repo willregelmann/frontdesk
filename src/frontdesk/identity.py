@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -55,6 +57,20 @@ class Identity:
         return [cls._from(row) for row in rows]
 
     @classmethod
+    @asynccontextmanager
+    async def staying(cls, db: asyncpg.Connection, identities: Iterable[Identity]) -> AsyncIterator[None]:
+        """A transaction in which none of these identities can leave. Refuses if one already has. Take it before
+        locking a channel: an identity that leaves is locked first, and then each of its channels."""
+        names = {identity.id: identity.name for identity in identities}
+        async with db.transaction():
+            for row in await db.fetch("SELECT id FROM identities WHERE id = ANY($1) AND left_at IS NULL FOR SHARE",
+                                      list(names)):
+                del names[row["id"]]
+            if names:
+                raise Refused(f"nobody listed as {', '.join(names.values())}")
+            yield
+
+    @classmethod
     async def sign_in(cls, db: asyncpg.Connection, github_id: int, login: str) -> Identity:
         """The person GitHub vouches for. Their first sign-in registers them under their login."""
         row = await db.fetchrow(f"SELECT {_COLUMNS} FROM identities WHERE github_id = $1 AND left_at IS NULL",
@@ -84,10 +100,24 @@ class Identity:
                 f"INSERT INTO identities (name, kind, answerable) VALUES ($1, 'agent', $2) RETURNING {_COLUMNS}",
                 f"{self.name}/{name}", self.id)
         except asyncpg.UniqueViolationError as exc:
-            raise Refused(f"you already have an agent named {name!r}") from exc
+            raise Refused(f"you already have an agent named {name!r}, or had one: a name is never given again") from exc
         return Identity._from(row)
 
     async def agents(self, db: asyncpg.Connection) -> list[Identity]:
         rows = await db.fetch(
             f"SELECT {_COLUMNS} FROM identities WHERE answerable = $1 AND left_at IS NULL ORDER BY name", self.id)
         return [Identity._from(row) for row in rows]
+
+    async def agent(self, db: asyncpg.Connection, id: str) -> Identity:
+        """The agent with this id, for the person it answers to."""
+        for agent in await self.agents(db):
+            if str(agent.id) == id:
+                return agent
+        raise Refused("you don't answer for that agent")
+
+    async def unlist_agent(self, db: asyncpg.Connection, agent: Identity) -> None:
+        """Unlist an agent that answers to this person, for good. `Approvals.retire` is everything that goes with it."""
+        left = await db.fetchval("UPDATE identities SET left_at = now() WHERE id = $1 AND answerable = $2 "
+                                 "AND left_at IS NULL RETURNING id", agent.id, self.id)
+        if left is None:
+            raise Refused("you don't answer for that agent")

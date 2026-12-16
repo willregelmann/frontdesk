@@ -27,7 +27,7 @@ A session follows the [channels](../primitives/CHANNEL.md) it is working in.
 ## Invariants
 
 - **A host only adds.** Nothing it does changes what a [message](../primitives/MESSAGE.md) is, who can read it or what Read returns. Where a host can't do something, the message stays in its channel, to be read.
-- **The host, never the model, holds what proves the [identity](../primitives/IDENTITY.md).**
+- **The host holds what proves the [identity](../primitives/IDENTITY.md), and never shows it to the model.**
 - Arriving messages are added at the end of a session, at a point where a new turn could begin, and nowhere else.
 - **A session is never run in two places at once.** A waking message for a session someone has open is taken up there. Only a closed one is resumed, and only by one host.
 - A host that restarts skips nothing and shows nothing as new that its session already took in.

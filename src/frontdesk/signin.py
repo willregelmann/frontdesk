@@ -4,8 +4,8 @@ The desk is the OAuth authorization server its MCP clients use. A client's autho
 sends the person here; they sign in with GitHub, choose who the client acts as (themselves, an agent
 they answer for, or a new agent they name, which registers it), and the client gets a code for tokens.
 Tokens go to the client's host and are kept here only as hashes. A person who comes to the desk's own
-address signs in the same way, and sees and withdraws what they have approved. Only the GitHub accounts the desk
-lets in can sign in.
+address signs in the same way, sees and withdraws what they have approved, and retires their agents.
+Only the GitHub accounts the desk lets in can sign in.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import hashlib
 import html
 import logging
 import secrets
-from collections.abc import Container, Iterable
+from collections.abc import Awaitable, Callable, Container, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -37,9 +37,11 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from opentelemetry.trace import SpanKind, StatusCode
+from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from frontdesk.channel import Channel
 from frontdesk.identity import Identity
 from frontdesk.store import Refused, storable, wake
 from frontdesk.telemetry import tracer
@@ -188,7 +190,7 @@ class Approvals:
             raise Refused(f"say where it runs in at most {LONGEST_RUNS_ON} characters")
         params = AuthorizationParams.model_validate_json(taken["params"])
         code = secrets.token_urlsafe(32)
-        async with db.transaction():
+        async with Identity.staying(db, [identity]):
             approval = await db.fetchval(
                 "INSERT INTO oauth_approvals (client_id, identity, runs_on) VALUES ($1, $2, $3) RETURNING id",
                 taken["client_id"], identity.id, runs_on)
@@ -267,6 +269,14 @@ class Approvals:
                                       "AND id = ANY($1) RETURNING identity", list(approvals)):
                 await wake(db, str(row["identity"]))
 
+    async def retire(self, db: asyncpg.Connection, person: Identity, agent: Identity) -> None:
+        """End an agent that answers to this person: it is unlisted, leaves every channel and nothing can act as it."""
+        async with db.transaction():
+            await person.unlist_agent(db, agent)
+            await Channel.leave_all(db, agent)
+            given = await db.fetch("SELECT id FROM oauth_approvals WHERE identity = $1", agent.id)
+            await self.withdraw(db, [row["id"] for row in given])
+
     async def standing(self, db: asyncpg.Connection, person: Identity) -> list[Approval]:
         """Everything that can act as this person, or as an agent they answer for, newest first."""
         rows = await db.fetch(
@@ -307,7 +317,8 @@ def _called(client: OAuthClientInformationFull) -> str:
 
 
 class Pages:
-    """The pages a person sees: sign in with GitHub, then approve a client, or see what they have approved."""
+    """The pages a person sees: sign in with GitHub, then approve a client, or see what they have approved and the
+    agents they answer for."""
 
     def __init__(self, approvals: Approvals, github: GitHub, allowed: Container[int], secret: str):
         self.approvals, self.github = approvals, github
@@ -315,7 +326,7 @@ class Pages:
         # What the browser carries between pages is signed and runs out, and what is signed for one use is no good
         # for another.
         self._arrivals, self._answers, self._visits = (
-            URLSafeTimedSerializer(secret, salt=use) for use in ("sign-in", "approve", "withdraw"))
+            URLSafeTimedSerializer(secret, salt=use) for use in ("sign-in", "approve", "visit"))
 
     @property
     def _callback(self) -> str:
@@ -358,26 +369,45 @@ class Pages:
             async with self.approvals.pool.acquire() as db:
                 person = await Identity.sign_in(db, github_id, login)
                 if found is None:
-                    return _approvals_page(self._visits.dumps(str(person.id)),
-                                           person, await self.approvals.standing(db, person))
+                    return await self._home(db, self._visits.dumps(str(person.id)), person)
                 return self._approval_page(pending, found[0], person, await person.agents(db))
         except Refused as refusal:
             return _failed(str(refusal))
 
     async def withdraw(self, request: Request) -> Response:
-        form = await request.form()
-        visit, ticked = str(form.get("visit", "")), form.getlist("approval")
-        try:
-            person_id = UUID(_unsealed(self._visits, visit))
-        except Refused as refusal:
-            return _failed(str(refusal))
-        async with self.approvals.pool.acquire() as db:
-            person = await Identity.get(db, person_id)
-            if person is None:
-                return _failed("you are no longer listed")
+        async def withdrawn(db: asyncpg.Connection, person: Identity, form: FormData) -> str:
+            ticked = form.getlist("approval")
             chosen = [a for a in await self.approvals.standing(db, person) if str(a.id) in ticked]
             await self.approvals.withdraw(db, [a.id for a in chosen])
-            return _approvals_page(visit, person, await self.approvals.standing(db, person), chosen)
+            if not chosen:
+                return "<p>Nothing was withdrawn.</p>"
+            return f"<p>Withdrawn:</p><ul>{''.join(f'<li>{_described(a, person)}</li>' for a in chosen)}</ul>"
+        return await self._on_visit(request, withdrawn)
+
+    async def retire(self, request: Request) -> Response:
+        async def retired(db: asyncpg.Connection, person: Identity, form: FormData) -> str:
+            agent = await person.agent(db, str(form.get("agent", "")))
+            await self.approvals.retire(db, person, agent)
+            return f"<p>Retired: <b>{html.escape(agent.name)}</b></p>"
+        return await self._on_visit(request, retired)
+
+    async def _on_visit(self, request: Request, do: Callable[[asyncpg.Connection, Identity, FormData], Awaitable[str]]
+                        ) -> Response:
+        """Do what the person asked for on their own page, and show it again with what ``do`` says happened."""
+        form = await request.form()
+        visit = str(form.get("visit", ""))
+        try:
+            person_id = UUID(_unsealed(self._visits, visit))
+            async with self.approvals.pool.acquire() as db:
+                person = await Identity.get(db, person_id)
+                if person is None:
+                    raise Refused("you are no longer listed")
+                return await self._home(db, visit, person, await do(db, person, form))
+        except Refused as refusal:
+            return _failed(str(refusal))
+
+    async def _home(self, db: asyncpg.Connection, visit: str, person: Identity, said: str = "") -> Response:
+        return _home_page(visit, person, await self.approvals.standing(db, person), await person.agents(db), said)
 
     def _approval_page(self, pending: str, client: OAuthClientInformationFull, person: Identity,
                        agents: list[Identity], error: str = "") -> Response:
@@ -391,7 +421,7 @@ class Pages:
         body = f"""
 <h1>Approve {client_name}</h1>
 <p>{client_name} wants to use Front Desk. Choose who it acts as. What it is given goes to the program
-that runs it, never to the model, and never appears on this page.</p>
+that runs it, and never appears on this page.</p>
 {f'<p class="error">{html.escape(error)}</p>' if error else ''}
 <form method="post" action="/signin/approve">
   <input type="hidden" name="answering" value="{self._answers.dumps([pending, str(person.id)])}">
@@ -436,11 +466,9 @@ that runs it, never to the model, and never appears on this page.</p>
             return person
         if choice == "new":
             return await person.register_agent(db, new_name)
-        for agent in await person.agents(db):
-            if choice == f"agent:{agent.id}":
-                return agent
-        raise Refused("you don't answer for that agent" if choice.startswith("agent:")
-                      else "choose who the client acts as")
+        if choice.startswith("agent:"):
+            return await person.agent(db, choice.removeprefix("agent:"))
+        raise Refused("choose who the client acts as")
 
 
 def _unsealed(serializer: URLSafeTimedSerializer, sealed: str):
@@ -450,25 +478,22 @@ def _unsealed(serializer: URLSafeTimedSerializer, sealed: str):
         raise Refused("that page has expired: start again") from bad
 
 
-def _approvals_page(visit: str, person: Identity, standing: list[Approval],
-                    withdrawn: list[Approval] | None = None) -> Response:
-    """What can act as the person or their agents. ``withdrawn`` is what they just withdrew, None when they haven't
-    asked to."""
-    def described(approval: Approval) -> str:
-        acts_as = "you" if approval.identity == person.id else f"your agent <b>{html.escape(approval.acts_as)}</b>"
-        where = f", on {html.escape(approval.runs_on)}" if approval.runs_on else ""
-        return f"<b>{html.escape(approval.client)}</b> as {acts_as}{where}"
+def _described(approval: Approval, person: Identity) -> str:
+    acts_as = "you" if approval.identity == person.id else f"your agent <b>{html.escape(approval.acts_as)}</b>"
+    where = f", on {html.escape(approval.runs_on)}" if approval.runs_on else ""
+    return f"<b>{html.escape(approval.client)}</b> as {acts_as}{where}"
 
+
+def _home_page(visit: str, person: Identity, standing: list[Approval], agents: list[Identity], said: str) -> Response:
+    """What can act as the person or their agents, and the agents themselves. ``said`` is what came of what they just
+    asked for."""
     def day(when: datetime) -> str:
         return f"{when.day} {when:%b %Y}"
 
-    said = ""
-    if withdrawn is not None:
-        said = "".join(f"<li>{described(a)}</li>" for a in withdrawn)
-        said = f'<div role="status"><p>Withdrawn:</p><ul>{said}</ul></div>' if said else (
-            '<p role="status">Nothing was withdrawn.</p>')
+    said = f'<div role="status">{said}</div>' if said else ""
+    visited = f'<input type="hidden" name="visit" value="{html.escape(visit)}">'
     rows = "".join(
-        f'<label class="choice"><input type="checkbox" name="approval" value="{a.id}"> {described(a)}<br>'
+        f'<label class="choice"><input type="checkbox" name="approval" value="{a.id}"> {_described(a, person)}<br>'
         f"<small>Approved {day(a.approved)}, "
         f"{f'last renewed {day(a.renewed)}' if a.renewed else 'not used yet'}</small></label>" for a in standing)
     body = f"""
@@ -479,18 +504,30 @@ def _approvals_page(visit: str, person: Identity, standing: list[Approval],
     if standing:
         body += f"""
 <form method="post" action="/signin/withdraw">
-  <input type="hidden" name="visit" value="{html.escape(visit)}">
+  {visited}
   <fieldset><legend>Choose what to withdraw</legend>{rows}</fieldset>
   <button>Withdraw</button>
 </form>
 <p>Withdrawing ends a client's access at once. It needs a new approval to come back.</p>"""
+    if agents:
+        rows = "".join(f'<label class="choice"><input type="radio" name="agent" value="{a.id}" required> '
+                       f"<b>{html.escape(a.name)}</b></label>" for a in agents)
+        body += f"""
+<h2>Your agents</h2>
+<form method="post" action="/signin/retire">
+  {visited}
+  <fieldset><legend>Choose an agent to retire</legend>{rows}</fieldset>
+  <button>Retire</button>
+</form>
+<p>A retired agent leaves every channel and loses every approval at once. What it posted stays, under its name. It
+can't come back, and its name is never given again.</p>"""
     return HTMLResponse(_page("Your approvals", body))
 
 
 def _failed(reason: str) -> Response:
     log.info("sign-in not completed: %s", reason)
     body = (f"<h1>Sign-in couldn't be completed</h1><p>{html.escape(reason)}</p>"
-            "<p>Nothing was approved or withdrawn.</p>")
+            "<p>Nothing was approved, withdrawn or retired.</p>")
     return HTMLResponse(_page("Sign-in failed", body), status_code=400)
 
 

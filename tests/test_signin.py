@@ -14,8 +14,12 @@ import pytest
 from conftest import LET_IN, browser, person
 from test_events import next_change, setup, stream
 
+from frontdesk.channel import Channel
+from frontdesk.find import find
 from frontdesk.identity import Identity
-from frontdesk.signin import RENEWAL_GRACE, GitHubApp
+from frontdesk.post import post
+from frontdesk.read import read
+from frontdesk.signin import RENEWAL_GRACE, Approvals, GitHubApp
 from frontdesk.store import SCHEMA, Refused
 
 
@@ -364,6 +368,89 @@ async def test_an_approvals_page_left_open_stops_working(desk, monkeypatch):
 
     assert late.status_code == 400
     assert await acting_as(desk, token) == "will"
+
+
+async def test_a_retired_agent_leaves_every_channel_and_cant_be_reached_and_what_it_posted_stays(desk, db):
+    await desk.access("will", 1, act_as="new", new_name="kestrel")
+    kestrel, ash = await Identity.named(db, "will/kestrel"), await person(db, "ash")
+    channels = [await Channel.open(db, kestrel, [ash]), await Channel.open(db, ash, [kestrel])]
+    for channel in channels:
+        await post(db, kestrel, channel.id, "I was here")
+
+    page = await desk.retire(await desk.approvals("will", 1), str(kestrel.id))
+
+    assert page.status_code == 200 and str(kestrel.id) not in page.text
+    found = await find(db, ash)
+    assert [i.name for i in found.identities] == ["ash", "will"]
+    assert [channel.members for channel in found.your_channels] == [["ash"], ["ash"]]
+    assert (await post(db, ash, channels[0].id, "still there?", for_members=["will/kestrel"])).state == "refused"
+    with pytest.raises(Refused):
+        await Channel.invite(db, ash, channels[0].id, kestrel)
+    for channel in channels:
+        assert [m.sender_name for m in (await read(db, ash, channel.id)).messages] == ["will/kestrel"]
+
+
+async def test_retiring_an_agent_ends_at_once_everything_that_acts_as_it_and_nothing_else(desk, db):
+    as_will = await desk.access("will", 1)
+    token = await desk.access("will", 1, act_as="new", new_name="kestrel")
+    kestrel = await Identity.named(db, "will/kestrel")
+    channel = await Channel.open(db, kestrel, [])
+    page = await desk.approvals("will", 1)
+
+    async with stream(desk, token, channel.id, heartbeatMs=60_000) as next_frame:
+        await next_frame()
+        after = await desk.retire(page, str(kestrel.id))
+        ended = await next_change(next_frame)
+
+    assert ended["method"] == "notifications/events/terminated"
+    assert await status(desk, token) == 401
+    assert await acting_as(desk, as_will) == "will"
+    assert len(shown(page)) == 2 and len(shown(after)) == 1
+
+
+async def test_a_retired_agents_name_is_never_given_again(desk, db):
+    await desk.access("will", 1, act_as="new", new_name="kestrel")
+    kestrel = await Identity.named(db, "will/kestrel")
+    await desk.retire(await desk.approvals("will", 1), str(kestrel.id))
+
+    again = await desk.sign_in("will", 1, act_as="new", new_name="kestrel")
+
+    assert again.status_code == 200 and "location" not in again.headers
+    assert await Identity.named(db, "will/kestrel") is None
+
+
+async def test_only_the_person_an_agent_answers_to_can_retire_it(desk, db):
+    token = await desk.access("will", 1, act_as="new", new_name="kestrel")
+    kestrel = await Identity.named(db, "will/kestrel")
+    await desk.access("wren", 2, act_as="new", new_name="rook")
+
+    refused = await desk.retire(await desk.approvals("wren", 2), str(kestrel.id))
+
+    assert refused.status_code == 400
+    assert await acting_as(desk, token) == "will/kestrel"
+
+
+async def test_an_agent_being_retired_is_never_added_to_a_channel_or_approved_for_a_client(desk, pool, db):
+    will, ash = await person(db, "will"), await person(db, "ash")
+    kestrel = await will.register_agent(db, "kestrel")
+    approvals = Approvals(pool, desk.base, f"{desk.base}/mcp")
+    group = await Channel.open(db, ash, [], listed=True)
+    request = parse_qs(urlparse(await desk.authorize()).query)["request"][0]
+    taken = await approvals.take(db, request)
+
+    async def meanwhile(add, *given):
+        async with pool.acquire() as connection:
+            return await add(connection, *given)
+
+    async with pool.acquire() as retiring, retiring.transaction():
+        await approvals.retire(retiring, will, kestrel)
+        adding = [asyncio.create_task(meanwhile(*call)) for call in (
+            (Channel.open, ash, [kestrel]), (Channel.invite, ash, group.id, kestrel), (Channel.join, kestrel, group.id),
+            (approvals.approve, taken, kestrel, "laptop"))]
+        await asyncio.wait(adding, timeout=0.5)
+
+    outcomes = await asyncio.gather(*adding, return_exceptions=True)
+    assert [type(outcome) for outcome in outcomes] == [Refused] * 4
 
 
 def _times_out(request):

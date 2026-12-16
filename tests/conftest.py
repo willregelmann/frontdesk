@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 import asyncpg
 import httpx2
-import pgserver
+import pixeltable_pgserver
 import pytest
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -27,7 +27,7 @@ _github_ids = itertools.count(1000)
 
 @pytest.fixture(scope="session")
 def postgres():
-    server = pgserver.get_server(tempfile.mkdtemp(), cleanup_mode="delete")
+    server = pixeltable_pgserver.get_server(tempfile.mkdtemp(), cleanup_mode="delete")
     yield server
     server.cleanup()
 

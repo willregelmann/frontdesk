@@ -85,8 +85,9 @@ sequenceDiagram
 - `Approvals.acting` is the one answer to who the current connection acts as. The tools and the events methods
   ask it on each request, and an open stream asks it again before every page. Withdrawing an approval wakes
   the streams of its identity, so one that has lost its approval ends then.
-- Codes and tokens are stored only as SHA-256 hashes. An access token lasts an hour, and a refresh
-  token as long as its approval; refreshing spends the refresh token and issues a new pair under the same approval.
+- Codes and tokens are stored only as SHA-256 hashes. An access token lasts an hour, and an unused
+  refresh token as long as its approval. Refreshing issues a new pair under the same approval. The first use of a
+  refresh token gives it an end, `signin.RENEWAL_GRACE` later, and it works until then.
 - Answering the approval page is one transaction: it uses up the pending request, registers the agent if a
   new one was named, and stores the approval and its code.
 - Tokens are issued for the `/mcp` resource and checked against it (RFC 8707).

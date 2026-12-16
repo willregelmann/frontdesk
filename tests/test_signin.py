@@ -19,8 +19,8 @@ from frontdesk.find import find
 from frontdesk.identity import Identity
 from frontdesk.post import post
 from frontdesk.read import read
-from frontdesk.signin import Approvals, GitHubApp
-from frontdesk.store import Refused
+from frontdesk.signin import RENEWAL_GRACE, Approvals, GitHubApp
+from frontdesk.store import SCHEMA, Refused
 
 
 async def acting_as(desk, token: str) -> str:
@@ -160,18 +160,62 @@ async def test_withdrawing_an_approval_ends_everything_given_under_it_and_nothin
     assert await acting_as(desk, other) == "will"
 
 
+async def renew(desk, refresh_token: str):
+    return await desk.http.post("/token", data={
+        "grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": desk.client["client_id"]})
+
+
 async def test_an_identity_stays_the_same_when_its_proof_changes_and_changing_it_takes_the_current_proof(desk):
     tokens = await desk.token(await desk.sign_in("will", 1))
 
-    async def refresh(refresh_token):
-        return await desk.http.post("/token", data={
-            "grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": desk.client["client_id"]})
-
-    renewed = await refresh(tokens["refresh_token"])
+    renewed = await renew(desk, tokens["refresh_token"])
     assert renewed.status_code == 200
     assert await acting_as(desk, renewed.json()["access_token"]) == "will"
-    assert (await refresh(tokens["refresh_token"])).status_code == 400
-    assert (await refresh("made-up")).status_code == 400
+    assert (await renew(desk, "made-up")).status_code == 400
+
+
+async def test_a_client_cut_off_while_renewing_or_renewing_twice_at_once_can_renew_again(desk):
+    tokens = await desk.token(await desk.sign_in("will", 1))
+
+    at_once = await asyncio.gather(*(renew(desk, tokens["refresh_token"]) for _ in range(2)))
+    after = await renew(desk, tokens["refresh_token"])
+
+    for renewed in (*at_once, after):
+        assert await acting_as(desk, renewed.json()["access_token"]) == "will"
+
+
+async def test_what_a_client_renewed_with_stops_working_a_limited_time_after_its_first_use(desk, db):
+    tokens = await desk.token(await desk.sign_in("will", 1))
+    renewed = (await renew(desk, tokens["refresh_token"])).json()
+    most_of_it = "UPDATE oauth_tokens SET expires_at = expires_at - $1::interval", RENEWAL_GRACE * 0.6
+
+    await db.execute(*most_of_it)
+    assert (await renew(desk, tokens["refresh_token"])).status_code == 200
+    await db.execute(*most_of_it)
+
+    assert (await renew(desk, tokens["refresh_token"])).status_code == 400
+    assert (await renew(desk, renewed["refresh_token"])).status_code == 200
+
+
+async def test_a_restart_never_lets_a_used_token_outlast_its_limit(desk, db):
+    tokens = await desk.token(await desk.sign_in("will", 1))
+    await renew(desk, tokens["refresh_token"])
+
+    await db.execute(SCHEMA)
+    await db.execute("UPDATE oauth_tokens SET expires_at = expires_at - interval '1 day'")
+
+    assert (await renew(desk, tokens["refresh_token"])).status_code == 400
+
+
+async def test_withdrawing_an_approval_ends_a_token_that_was_just_used(desk):
+    tokens = await desk.token(await desk.sign_in("will", 1))
+    renewed = (await renew(desk, tokens["refresh_token"])).json()
+    page = await desk.approvals("will", 1)
+
+    await desk.withdraw(page, *shown(page))
+
+    for token in (tokens["refresh_token"], renewed["refresh_token"]):
+        assert (await renew(desk, token)).status_code == 400
 
 
 async def test_what_the_client_is_given_is_never_shown_on_the_page(desk):

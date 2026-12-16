@@ -65,6 +65,8 @@ class Channel:
     async def open(cls, db: asyncpg.Connection, by: Identity, others: list[Identity], description: str = "",
                    listed: bool = False) -> Channel:
         """Open a channel. Its owners are whoever opened it and everyone they named."""
+        if not storable(description):
+            raise Refused("a channel's description can't contain NUL or half of a surrogate pair")
         everyone = {identity.id: identity for identity in [by, *others]}
         id = "ch_" + secrets.token_hex(6)
         async with db.transaction():

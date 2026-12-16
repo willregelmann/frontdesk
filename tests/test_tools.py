@@ -84,3 +84,11 @@ async def test_an_outsider_to_a_listed_channel_is_told_to_join_it(desk):
             assert told.is_error and "join it" in told.content[0].text
         assert not (await client.call_tool("join", {"channel": listed})).is_error
         assert not (await client.call_tool("post", {"channel": listed, "text": "hello"})).is_error
+
+
+async def test_a_read_from_something_that_isnt_a_time_says_so(desk):
+    async with desk.mcp(await desk.access("ash", 1)) as client:
+        channel = body(await client.call_tool("open", {"members": []}))["channel"]
+        result = await client.call_tool("read", {"channel": channel, "since": "yesterday"})
+
+    assert result.is_error and "since" in result.content[0].text

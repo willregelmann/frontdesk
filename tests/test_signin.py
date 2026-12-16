@@ -264,3 +264,22 @@ def _times_out(request):
 async def test_github_not_answering_is_a_sign_in_that_couldnt_be_completed(answer):
     with pytest.raises(Refused):
         await GitHubApp("id", "secret", httpx2.MockTransport(answer)).user("code", "https://desk.example/signin/github")
+
+
+@pytest.mark.parametrize("ask", [
+    lambda desk, client: desk.http.post("/register", json={
+        "redirect_uris": ["http://localhost:9999/callback"], "client_name": "a\x00b"}),
+    lambda desk, client: desk.http.get("/authorize", params={"response_type": "code", "client_id": "a\x00b"}),
+    lambda desk, client: desk.http.get("/authorize", params={
+        "response_type": "code", "client_id": client["client_id"], "redirect_uri": client["redirect_uris"][0],
+        "code_challenge": "c" * 43, "code_challenge_method": "S256", "state": "a\x00b"}),
+    lambda desk, client: desk.http.get("/signin", params={"request": "a\x00b"}),
+    lambda desk, client: desk.http.post("/token", data={
+        "grant_type": "refresh_token", "refresh_token": "a\x00b", "client_id": "a\x00b"}),
+    lambda desk, client: desk.http.post("/revoke", data={"token": "a\x00b", "client_id": "a\x00b"}),
+])
+async def test_text_the_desk_cant_keep_is_the_askers_mistake(desk, ask):
+    response = await ask(desk, await desk.register_client())
+
+    assert response.status_code < 500, response.text
+    assert "server_error" not in response.headers.get("location", "")

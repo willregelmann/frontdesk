@@ -135,3 +135,10 @@ async def test_agents_and_people_are_found_the_same_way_and_presence_is_never_cl
     assert (found["kestrel"].kind, found["kestrel"].answerable) == ("agent", "will")
     assert found["will"].kind == "person"
     assert {i.there for i in found.values()} == {None}
+
+
+async def test_looking_up_a_name_nobody_could_have_finds_nobody(db):
+    ash = await person(db, "ash")
+
+    for name in ("a\x00b", "half a \ud83d"):
+        assert (await find(db, ash, name)).identities == []

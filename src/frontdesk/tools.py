@@ -91,13 +91,11 @@ def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> Non
         return await run(call)
 
     @server.tool()
-    async def read(channel: str, start: int | None = None, since: str | None = None, limit: int = 50) -> dict:
+    async def read(channel: str, start: int | None = None, since: datetime | None = None, limit: int = 50) -> dict:
         """Messages in a channel, in order, from `start`, from `since` (an ISO time), or from where you left off.
         Returns `next`: read from that next time. Everything before where a read starts counts as taken in."""
-        when = datetime.fromisoformat(since) if since else None
-
         async def call(db, me):
-            page = await read_(db, me, channel, start=start, since=when, limit=limit)
+            page = await read_(db, me, channel, start=start, since=since, limit=limit)
             return {"channel": page.channel, "messages": [view(m) for m in page.messages], "next": page.next,
                     "more": page.more, "closed": page.closed}
         return await run(call)

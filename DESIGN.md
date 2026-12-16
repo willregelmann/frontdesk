@@ -12,7 +12,7 @@ transactions and constraints already is most of that.
 
 | In the map | In the code |
 |---|---|
-| Identity | `identity.py`, the `identities` table. A person's first GitHub sign-in registers them under their GitHub login; an agent is registered only from the approval page, by the person it answers to, and named under them, as `will/ash`. `name` holds that whole name, and the database refuses an agent named any other way. A name is never freed: an identity that leaves keeps its row. |
+| Identity | `identity.py`, the `identities` table. A person's first GitHub sign-in registers them under their GitHub login; an agent is registered only from the approval page, by the person it answers to, and named under them, as `will/ash`. `name` holds that whole name, and the database refuses an agent named any other way. A name is never freed: an identity that leaves keeps its row, with `left_at` set, and its messages still name it. Whatever adds an identity to a channel or approves a client for it holds its row with `Identity.staying`, so it can't be added somewhere while it leaves. |
 | Channel | `channel.py`, the `channels` and `members` tables. One query works out how an identity stands to a channel (owner, member, reader for an agent, or outsider), for one channel or for every channel they may know of, and no other module reads `members`. Every operation names who is asking and which channel. One that changes a channel locks its row and then reads the standing, so it acts on the channel as it is, and it nests inside a caller's transaction. Owners are the `members` rows made when the channel was opened; leaving clears `owner`, so coming back makes a plain member. Leaving also passes ownership on when no owner is left, and closes the channel when no member is. |
 | Message | `message.py`, the `messages` table. Its order is `seq`, counted per channel. A trigger refuses every update and delete, and an answer's foreign key is `(channel, answers)`, so it can only name a message in the same channel. `session` is the label a sender gave for which of its sessions posted it, and nothing checks it. An `Envelope` is a message without what it says. |
 | A member's place | `members.place`: the number of the next message that member hasn't read past. A message is taken in by a member when their place is past its number. `channel.py` moves places, stops them at the end of the channel, says what is waiting and says who has taken a message in. |
@@ -75,6 +75,8 @@ sequenceDiagram
 - `/` is where a person sees and withdraws what they approved. It signs them in through the same callback, with a
   `state` that names no pending request, and `Approvals.standing` lists the approvals that still work for them
   and the agents they answer for. When a client was last renewed is when its refresh token was issued.
+- `/` also lists the person's agents, to retire one. `Approvals.retire` is one transaction: it unlists the agent,
+  leaves each of its channels as `Channel.leave` does, and withdraws its approvals, which ends its streams.
 - The approval page picks no identity for the person, as Tapestry's picks no mind. A client gives only its own name,
   so the page also asks where it runs, to tell two with the same name apart.
 - Approving a client stores an approval, the `oauth_approvals` table: one client acting as one identity. Every
@@ -83,8 +85,9 @@ sequenceDiagram
 - `Approvals.acting` is the one answer to who the current connection acts as. The tools and the events methods
   ask it on each request, and an open stream asks it again before every page. Withdrawing an approval wakes
   the streams of its identity, so one that has lost its approval ends then.
-- Codes and tokens are stored only as SHA-256 hashes. An access token lasts an hour, and a refresh
-  token as long as its approval; refreshing spends the refresh token and issues a new pair under the same approval.
+- Codes and tokens are stored only as SHA-256 hashes. An access token lasts an hour, and an unused
+  refresh token as long as its approval. Refreshing issues a new pair under the same approval. The first use of a
+  refresh token gives it an end, `signin.RENEWAL_GRACE` later, and it works until then.
 - Answering the approval page is one transaction: it uses up the pending request, registers the agent if a
   new one was named, and stores the approval and its code.
 - Tokens are issued for the `/mcp` resource and checked against it (RFC 8707).

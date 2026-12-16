@@ -10,14 +10,14 @@ import asyncpg
 
 from frontdesk.store import Refused
 
-NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")   # one a person or an agent is given
 _COLUMNS = "id, name, kind, answerable"
 
 
 @dataclass(frozen=True)
 class Identity:
     id: UUID
-    name: str
+    name: str   # a person's own, or an agent's under its person's: "will/ash"
     kind: str
     answerable: UUID | None
 
@@ -32,7 +32,7 @@ class Identity:
 
     @classmethod
     async def named(cls, db: asyncpg.Connection, name: str) -> Identity | None:
-        if not NAME.fullmatch(name.lower()):
+        if not all(NAME.fullmatch(part) for part in name.lower().split("/")):
             return None
         row = await db.fetchrow(
             f"SELECT {_COLUMNS} FROM identities WHERE name = $1 AND left_at IS NULL", name.lower())
@@ -63,7 +63,7 @@ class Identity:
             return cls._from(row)
         name = login.lower()
         if not NAME.fullmatch(name):
-            raise Refused(f"{login!r} can't be a name here: use a-z, 0-9, '_' and '-'")
+            raise Refused(f"{login!r} can't be a name here: use a-z, 0-9, '.', '_' and '-'")
         try:
             row = await db.fetchrow(
                 f"INSERT INTO identities (name, kind, github_id) VALUES ($1, 'person', $2) RETURNING {_COLUMNS}",
@@ -73,18 +73,18 @@ class Identity:
         return cls._from(row)
 
     async def register_agent(self, db: asyncpg.Connection, name: str) -> Identity:
-        """Register an agent that answers to this person. Only a person's approval makes an agent."""
+        """Register an agent that answers to this person, named under them. Only a person's approval makes an agent."""
         if self.kind != "person":
             raise Refused("only a person can register an agent")
         name = name.strip().lower()
         if not NAME.fullmatch(name):
-            raise Refused(f"{name!r} can't be a name here: use a-z, 0-9, '_' and '-'")
+            raise Refused(f"{name!r} can't be a name here: use a-z, 0-9, '.', '_' and '-'")
         try:
             row = await db.fetchrow(
                 f"INSERT INTO identities (name, kind, answerable) VALUES ($1, 'agent', $2) RETURNING {_COLUMNS}",
-                name, self.id)
+                f"{self.name}/{name}", self.id)
         except asyncpg.UniqueViolationError as exc:
-            raise Refused(f"the name {name!r} is already taken") from exc
+            raise Refused(f"you already have an agent named {name!r}") from exc
         return Identity._from(row)
 
     async def agents(self, db: asyncpg.Connection) -> list[Identity]:

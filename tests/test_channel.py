@@ -90,7 +90,7 @@ async def test_anyone_listed_can_open_a_channel_with_anyone_listed(db):
 
     channel = await Channel.open(db, ash, [agent])
 
-    assert (await find(db, ash)).your_channels[0].members == ["ash", "wren-bot"]
+    assert (await find(db, ash)).your_channels[0].members == ["ash", "wren/wren-bot"]
     assert (await post(db, ash, channel.id, "hello")).state == "accepted"
 
 
@@ -164,7 +164,7 @@ async def test_the_answerable_person_reads_every_channel_of_their_agent_without_
     await read(db, will, channel.id, start=page.next)
 
     assert [m.text for m in page.messages] == ["for kestrel"]
-    assert (await what_became(db, ash, said.attempt)).not_yet == ["kestrel"]
+    assert (await what_became(db, ash, said.attempt)).not_yet == ["will/kestrel"]
     assert [m.text for m in (await read(db, agent, channel.id)).messages] == ["for kestrel"]
 
 

@@ -23,6 +23,7 @@ from frontdesk.app import create_app, listen
 from frontdesk.identity import Identity
 
 _github_ids = itertools.count(1000)
+LET_IN = range(1, 10_000)   # the GitHub accounts the desk lets in
 
 
 @pytest.fixture(scope="session")
@@ -88,7 +89,7 @@ async def desk(pool):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    server = listen(create_app(pool, base, FakeGitHub(), "test-secret"), "127.0.0.1", port)
+    server = listen(create_app(pool, base, FakeGitHub(), LET_IN, "test-secret"), "127.0.0.1", port)
     serving = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)
@@ -96,6 +97,12 @@ async def desk(pool):
         yield Desk(base, http)
     server.should_exit = True
     await serving
+
+
+def browser(sent_to_github: httpx2.Response) -> dict:
+    """What marks the browser that was sent to GitHub, as it sends it back. The client won't keep a Secure cookie over
+    http, so it is carried by hand."""
+    return {"Cookie": sent_to_github.headers["set-cookie"].split(";")[0]}
 
 
 class Desk:
@@ -121,13 +128,15 @@ class Desk:
         signin = await self.http.get(await self.authorize())
         assert signin.status_code == 302 and signin.headers["location"].startswith("https://github.example/")
         state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
-        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
+        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"},
+                                   headers=browser(signin))
 
     async def approvals(self, login: str, github_id: int) -> httpx2.Response:
         """The person opens the desk's own address and signs in with GitHub."""
         signin = await self.http.get("/")
         state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
-        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"})
+        return await self.http.get("/signin/github", params={"state": state, "code": f"{login}:{github_id}"},
+                                   headers=browser(signin))
 
     async def withdraw(self, page: httpx2.Response, *approvals: str) -> httpx2.Response:
         """The person ticks these approvals on the page and withdraws them."""
@@ -138,11 +147,11 @@ class Desk:
                      decision: str = "approve", **changed: str) -> httpx2.Response:
         """The person answers the approval page."""
         fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', page.text))
-        offered = re.search(rf'value="(agent:[0-9a-f-]+)"> Your agent <b>{re.escape(act_as[6:])}</b>', page.text)
+        offered = re.search(rf'value="(agent:[0-9a-f-]+)" required> Your agent <b>{re.escape(act_as[6:])}</b>', page.text)
         if act_as.startswith("agent:") and offered:
             act_as = offered[1]
         return await self.http.post("/signin/approve", data={
-            **fields, "as": act_as, "new_name": new_name, "decision": decision, **changed})
+            **fields, "as": act_as, "new_name": new_name, "runs_on": "laptop", "decision": decision, **changed})
 
     async def authorize(self) -> str:
         """A newly registered client asks for authorization. Returns where the person's browser is sent."""

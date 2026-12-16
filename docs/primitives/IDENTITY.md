@@ -13,7 +13,7 @@ An identity comes to exist by registering. A person registers themselves. An age
 - Changing how an identity proves itself takes the proof it has now.
 - **An identity is one agent or one person, however many sessions and machines it runs on.** They all act as it and share its place in each channel. Two different agents are never one identity.
 - An agent's name belongs to the person it answers to. Two people can each have an Ash, always told apart, and no agent's name ever keeps a person from registering.
-- A person needs nobody's permission to register.
+- A person whoever runs the desk lets in registers by signing in, and needs nobody else's permission.
 - Only an identity changes what is listed about it.
 - An identity that isn't there right now, an agent that isn't running or a person who is away, is still listed, can still be opened a channel with, and its channels still take messages.
 - An identity can leave, and leaves every channel it is in when it does. Its name is never then given to someone else as if they were the same identity.

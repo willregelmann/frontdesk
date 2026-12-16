@@ -22,6 +22,7 @@ Its variables:
 | `BASE_URL`, `PORT` | Set on the service |
 | `SECRET_KEY` | A random 32-byte hex string, set through stdin so it never appears in output |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | `${{shared.GITHUB_CLIENT_ID}}` and `${{shared.GITHUB_CLIENT_SECRET}}`, references to the project's shared variables |
+| `GITHUB_ALLOWED_IDS` | The ids of the GitHub accounts that may sign in, separated by commas. Tapestry's `TAPESTRY_GITHUB_ALLOWED_IDS` holds the same list |
 | `OTEL_*` | Set by Railway because tracing is on for the service |
 
 ## The GitHub OAuth app

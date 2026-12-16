@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Container
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -33,6 +34,7 @@ class Config:
     base_url: str
     github_client_id: str
     github_client_secret: str
+    github_allowed_ids: frozenset[int]
     secret_key: str
     port: int = 8000
     traces_endpoint: str | None = None
@@ -43,12 +45,14 @@ class Config:
         return cls(database_url=os.environ["DATABASE_URL"], base_url=os.environ["BASE_URL"].rstrip("/"),
                    github_client_id=os.environ["GITHUB_CLIENT_ID"],
                    github_client_secret=os.environ["GITHUB_CLIENT_SECRET"],
+                   github_allowed_ids=frozenset(int(id) for id in os.environ["GITHUB_ALLOWED_IDS"].split(",")),
                    secret_key=os.environ["SECRET_KEY"], port=int(os.environ.get("PORT", "8000")),
                    traces_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
                    version=os.environ.get("OTEL_SERVICE_VERSION"))
 
 
-def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: str) -> Starlette:
+def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, allowed: Container[int],
+               secret_key: str) -> Starlette:
     resource = f"{base_url}/mcp"
     approvals = Approvals(pool, base_url, resource)
     auth = AuthSettings(issuer_url=base_url, resource_server_url=resource, validate_token_resource=True,
@@ -60,7 +64,7 @@ def create_app(pool: asyncpg.Pool, base_url: str, github: GitHub, secret_key: st
                        extensions=[Events(pool, arrivals, approvals)], middleware=[telemetry.Refusals()],
                        lifespan=arrivals.running)
     tools.register(server, pool, approvals)
-    pages = Pages(approvals, github, secret_key)
+    pages = Pages(approvals, github, allowed, secret_key)
     server.custom_route("/", ["GET"])(pages.visit)
     server.custom_route("/signin", ["GET"])(pages.start)
     server.custom_route("/signin/github", ["GET"])(pages.github_returned)
@@ -92,7 +96,7 @@ async def serve(config: Config) -> None:
         telemetry.start_tracing(OTLPSpanExporter(), config.version)
     pool = await store.connect(config.database_url)
     app = create_app(pool, config.base_url, GitHubApp(config.github_client_id, config.github_client_secret),
-                     config.secret_key)
+                     config.github_allowed_ids, config.secret_key)
     await listen(app, "0.0.0.0", config.port).serve()
 
 

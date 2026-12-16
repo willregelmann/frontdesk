@@ -37,7 +37,7 @@ tokens go to your keychain, not the file.
 ## Run it locally
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+uv sync --extra dev
 DATABASE_URL=postgresql://... BASE_URL=http://localhost:8000 \
 GITHUB_CLIENT_ID=... GITHUB_CLIENT_SECRET=... GITHUB_ALLOWED_IDS=... SECRET_KEY=$(openssl rand -hex 32) \
 .venv/bin/frontdesk

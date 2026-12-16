@@ -9,7 +9,7 @@ One Railway project, `frontdesk`, with one environment, `production`:
 
 - **`Postgres`**: Railway's managed Postgres, on the volume `postgres-volume`.
 - **`frontdesk`**: built from the `Dockerfile` in `willregelmann/frontdesk`, deployed from the
-  branch `main` on every push. Its public domain is
+  branch `main` on every push, once the push's checks pass. Its public domain is
   `https://frontdesk-production-05c623d0.up.railway.app`, routed to port 8000. Railway builds with a
   `Dockerfile` at the root of the repo whatever builder the service names. The deploy health check,
   `/health`, and the restart policy, `ON_FAILURE`, are settings on the service and nowhere in the repo.
@@ -60,7 +60,8 @@ From the service's repo, with the Railway CLI logged in:
    `railway environment edit` reports "No changes to apply" for it and saves nothing. The restart
    policy is `ON_FAILURE` unless it's changed.
 7. Push the branch, then `railway service source connect --repo <owner>/<repo> --branch <branch> --service <name>`.
-   Connecting starts a deploy, and every later push to that branch deploys. Until it's connected,
+   Connecting starts a deploy, and every later push to that branch deploys. Turn on "Wait for CI" in the
+   service's settings, or a push deploys before its checks finish. Until it's connected,
    `railway up --service <name> --ci` deploys the local directory instead.
 
    Railway deploys a push without asking only when the GitHub account that pushed belongs to the

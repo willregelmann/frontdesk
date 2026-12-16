@@ -19,4 +19,4 @@ jobs:
       - name: Run the tests in it
         run: >
           docker run --rm --user root --volume "$PWD:/repo" --workdir /repo frontdesk
-          sh -c "uv pip install --system '.[dev]' && python -m pytest"
+          sh -c "uv sync --project /app --frozen --no-editable --extra dev && python -m pytest"

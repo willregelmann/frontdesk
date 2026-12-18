@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import signal
-import subprocess
 import sys
 import time
 import urllib.request
@@ -199,8 +198,6 @@ async def agent(desk, tmp_path, fetched):
     for opened in [opened for one in made for opened in one.opened]:
         with suppress(ProcessLookupError):
             os.killpg(opened.process.pid, signal.SIGKILL)    # with whatever outlived it
-    for one in made:
-        subprocess.run(["pkill", "-f", str(one.data)])     # what waits for an approval in a process of its own
 
 
 @pytest.fixture

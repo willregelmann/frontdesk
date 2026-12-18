@@ -3,7 +3,7 @@
     DATA hook               a moment in a session, described on stdin as Claude Code hands it to a hook
     DATA tools              the desk's tools, as an MCP server on stdin and stdout
     DATA listen             a line for each time messages should start a turn in the session that started this
-    DATA connect ADDRESS    sign this agent in to a desk, once a person approves it
+    DATA connect [ADDRESS]  sign this agent in to a desk, once a person approves it
     DATA disconnect         withdraw that approval
     DATA journal            what this agent's sessions have said they did
 
@@ -25,7 +25,9 @@ def main() -> None:
     for name in ("hook", "tools", "listen"):
         commands.add_parser(name)
     connect = commands.add_parser("connect", help="sign this agent in, once a person approves it in a browser")
-    connect.add_argument("address", help="where the desk is, such as https://desk.example.com")
+    connect.add_argument("address", nargs="?", help="where the desk is, such as https://desk.example.com (default: the "
+                                                    "desk in the plugin's settings, else the one it was signed in to)")
+    connect.add_argument("--detach", action="store_true", help="wait for the approval in the background")
     commands.add_parser("disconnect", help="withdraw the approval and sign out")
     journal = commands.add_parser("journal", help="print what this agent's sessions have said they did")
     journal.add_argument("--hours", type=float, default=24, help="how far back to look (default: 24)")

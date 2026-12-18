@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 from machine_signin import SignInError
 
-from host import moments
+from host import moments, settings
 from host import tools as tools_
 from host.desk import Refused
 from host.host import Host
@@ -33,7 +33,14 @@ def listen(asked: Namespace) -> None:
 
 
 def connect(asked: Namespace) -> str | None:
-    host, address = Host(asked.data), asked.address.rstrip("/")
+    host = Host(asked.data)
+    address = (asked.address or settings.desk() or (host.desk.signin.known or {}).get("url") or "").rstrip("/")
+    if not address:
+        return ("Front Desk: say which desk to connect to, such as https://desk.example.com, or choose one in the plugin's "
+                "settings.")
+    if asked.detach:
+        print(host.approving(address))
+        return None
     try:
         host.desk.signin.connect(address, name="Claude Code", wait=APPROVAL, scope="frontdesk",
                                  resource=f"{address}/mcp", pasted=sys.stdin)

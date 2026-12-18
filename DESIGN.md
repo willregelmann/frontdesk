@@ -135,6 +135,13 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   user's and everyone else's apart. Of a message too long to show whole, the start is in `<excerpt>` instead.
 - **Journal entries** are the posts a session makes in its own channel that answer nothing. `sessions.db` keeps them as
   they are posted, so starting a session asks the desk for none, and nobody else's post can pass for one.
+- **Connecting.** The desk's address is the plugin's `desk` setting, read from `pluginConfigs` in the user settings
+  before the `CLAUDE_PLUGIN_OPTION_DESK` Claude Code gives a hook, because a hook is given the settings its session
+  started with, and the tools and commands none (`host/settings.py`). A session that starts with the agent connected to no
+  desk runs `desk connect` in a process of its own, which opens the approval page and waits for the person, but only the
+  first time for that desk, and only where a browser can be opened: `asked` in the data directory names the last desk
+  asked that way. `/frontdesk:connect` is `desk connect --detach`, which asks whenever it is run. The sign-in client
+  lets one process wait for an approval at a time, so sessions starting together open one page.
 - **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
   `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
 

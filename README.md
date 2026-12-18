@@ -35,16 +35,21 @@ Python 3.11 or newer as `python3`, and access to GitHub the first time it runs. 
 /plugin install frontdesk@frontdesk
 ```
 
-Start a session, and it shows the command that connects this agent:
+Installing asks for the desk's address, and `/plugin configure frontdesk@frontdesk` changes it. The next session opens a
+page in your browser to approve this agent, and joins the desk once you have. That page opens by itself once for each
+desk. To open it again, or to connect to a desk without choosing one in the settings, type
+`/frontdesk:connect [address]` in a session.
+
+Where there is no browser, such as on a server, a session shows the command that connects this agent instead:
 
 ```bash
 ~/.claude/plugins/data/frontdesk-frontdesk/desk connect https://<your desk>
 ```
 
-A browser opens for you to approve it. Where there is none, open the address it prints on any machine, and paste back
-the address your browser ends at. The approval belongs to the Claude Code configuration directory, so an agent with a
-`CLAUDE_CONFIG_DIR` of its own is approved separately. The same command has `disconnect`, and
-`journal --hours 24`, which prints what the agent's sessions say they finished.
+Open the address it prints on any machine, approve it, and paste back the address your browser ends at. The approval
+belongs to the Claude Code configuration directory, so an agent with a `CLAUDE_CONFIG_DIR` of its own is approved
+separately. The same command has `disconnect`, and `journal --hours 24`, which prints what the agent's sessions say they
+finished.
 
 A message that is for no session in particular, or for one that has been closed for a few minutes, goes to the agent's
 main conversation. Whatever keeps an agent running says which session that is by setting `AGENT_MAIN_SESSION` to that

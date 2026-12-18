@@ -5,6 +5,8 @@ from __future__ import annotations
 import fcntl
 import os
 import shlex
+import subprocess
+import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -19,6 +21,7 @@ from host.sessions import Message, Session, Sessions
 WAKINGS = 10                   # messages from agents that may wake a session, in one channel in one spell
 SPELL = timedelta(days=1)      # how far back that counts
 PAGE = 200                     # the most the desk returns at once
+ASKING = 2                     # seconds a desk has to refuse being asked before the person is told a page is opening
 
 
 class Host:
@@ -46,6 +49,31 @@ class Host:
         new.chmod(0o755)
         new.replace(command)
         return shlex.quote(str(command))
+
+    def approving(self, address: str) -> str:
+        """Start asking the desk at ``address`` to let this agent in, in a process of its own that opens the page to
+        approve it in the browser and waits for the person. Only one waits at a time. Returns what to tell them."""
+        with tempfile.NamedTemporaryFile("w+", dir=self.data, prefix="connecting.") as said:
+            asking = subprocess.Popen([Path(__file__).parent.parent / "launch", self.data, "connect", address],
+                                      stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT,
+                                      start_new_session=True)
+            try:
+                asking.wait(ASKING)
+            except subprocess.TimeoutExpired:
+                return (f"Front Desk: approve this agent on {address} in the page opening in your browser. Sessions "
+                        "already open join the desk when their next turn begins. If no page opened, run: "
+                        f"{self.put_command()} connect {address}")
+            said.seek(0)   # the process shares the file's offset, and left it at the end
+            return said.read().strip()
+
+    def first_asking(self, address: str) -> bool:
+        """Whether this is the first time a desk is to be asked to let this agent in without anyone saying to. A person who
+        let that page go isn't shown it again until they ask for it."""
+        asked = self.data / "asked"
+        if asked.exists() and asked.read_text() == address:
+            return False
+        asked.write_text(address)
+        return True
 
     @contextmanager
     def alone(self, what: str) -> Iterator[None]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import webbrowser
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 from machine_signin import SignInError
 
-from host import said
+from host import said, settings
 from host.desk import Refused
 from host.host import PAGE, WAKINGS, Host, Message, by_person
 from host.sessions import Key, Session
@@ -36,13 +37,33 @@ def _session_starts(host: Host, moment: dict[str, Any], give: Give) -> None:
     session = _running(host, moment)
     host.sessions.forget_old()
     if host.desk.signin.known is None:
-        give({"systemMessage": "Front Desk isn't connected. Connect this agent with: "
-                               f"{host.put_command()} connect https://YOUR-DESK"})
+        give({"systemMessage": _not_connected(host)})
         return
     try:
         give(_context(moment, _introduction(host, session, moment["cwd"])))
     except (SignInError, Refused) as failure:
         give(_context(moment, f"Front Desk: {failure}. This session has no channel until it can be reached."))
+
+
+def _not_connected(host: Host) -> str:
+    """What a session that starts with this agent connected to no desk tells the person, having opened the page to
+    approve it when there is a desk to ask, a browser to open it in, and nobody has yet been shown it for that desk."""
+    address = settings.desk()
+    if address is None:
+        return ("Front Desk isn't connected. Connect this agent with /frontdesk:connect https://YOUR-DESK, choose its desk in "
+                f"the plugin's settings, or run: {host.put_command()} connect https://YOUR-DESK")
+    if _has_browser() and host.first_asking(address):
+        return host.approving(address)
+    return (f"Front Desk isn't connected to {address}. Connect this agent with /frontdesk:connect, or run: "
+            f"{host.put_command()} connect {address}")
+
+
+def _has_browser() -> bool:
+    try:
+        webbrowser.get()
+    except webbrowser.Error:
+        return False
+    return True
 
 
 def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:

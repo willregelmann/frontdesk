@@ -10,6 +10,7 @@ import shutil
 import signal
 import sys
 import time
+import urllib.request
 import uuid
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -104,6 +105,29 @@ class Agent:
         self.network: Network | None = None    # what its requests go through
         self._clock = data.with_name(f"{data.name} clock")
         self._clock.write_text("0")
+        self._config = data.with_name(f"{data.name} config")
+        self._config.mkdir()
+        self._browser = data.with_name(f"{data.name} browser")
+        self._browser.write_text(f'#!/bin/sh\necho "$1" >> "{self._browser}.opened"\n')
+        self._browser.chmod(0o755)
+
+    def chooses_desk(self, address: str) -> None:
+        """As the person does in the plugin's settings."""
+        (self._config / "settings.json").write_text(json.dumps(
+            {"pluginConfigs": {"frontdesk@frontdesk": {"options": {"desk": address}}}}))
+
+    def pages_opened(self) -> list[str]:
+        """The addresses opened in the person's browser."""
+        opened = Path(f"{self._browser}.opened")
+        return opened.read_text().split() if opened.exists() else []
+
+    async def page_opens(self, count: int) -> str:
+        """The address the browser opens as its ``count``th page."""
+        for _ in range(SOON * 10):
+            if len(opened := self.pages_opened()) >= count:
+                return opened[count - 1]
+            await asyncio.sleep(0.1)
+        raise AssertionError(f"only {len(self.pages_opened())} pages were opened")
 
     async def later(self, seconds: float) -> None:
         """Move on the clock of everything the agent runs, once its sessions have had time to notice what went before."""
@@ -115,7 +139,8 @@ class Agent:
     @property
     def _environment(self) -> dict[str, str]:
         ours = {name: value for name, value in os.environ.items() if not name.startswith("CLAUDE")}
-        return {**ours, "PYTHONPATH": str(CLOCK), "TEST_CLOCK": str(self._clock), **({"http_proxy": self.network.address, "no_proxy": ""} if self.network else {})}
+        return {**ours, "PYTHONPATH": str(CLOCK), "TEST_CLOCK": str(self._clock), "CLAUDE_CONFIG_DIR": str(self._config),
+                "BROWSER": str(self._browser), **({"http_proxy": self.network.address, "no_proxy": ""} if self.network else {})}
 
     async def opens(self, session: str | None = None, *, interactive: bool = True, main: bool = False,
                     parent: Open | None = None) -> tuple[Open, str]:
@@ -134,7 +159,7 @@ class Agent:
     async def run(self, *command: str, typed=None) -> str:
         process = await asyncio.create_subprocess_exec(
             PLUGIN / "launch", self.data, *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            env={**self._environment, "BROWSER": "true", "PYTHONUNBUFFERED": "1"})
+            env={**self._environment, "PYTHONUNBUFFERED": "1"})
         said = b""
         if typed:
             while not (link := re.search(rb"http\S+/authorize\S+", said)):
@@ -183,14 +208,22 @@ def network():
 
 
 async def approve(desk, agent: Agent, name: str) -> str:
-    async def in_a_browser(link: str) -> str:
-        signin = await desk.http.get((await desk.http.get(link)).headers["location"])
-        state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
-        page = await desk.http.get("/signin/github", params={"state": state, "code": "will:7"}, headers=browser(signin))
-        known = f"will/{name}</b>" in page.text
-        approved = await desk.decide(page, *([f"agent:will/{name}"] if known else ["new", name]))
-        return approved.headers["location"]
-    return await agent.run("connect", desk.base, typed=in_a_browser)
+    return await agent.run("connect", desk.base, typed=lambda link: in_a_browser(desk, name, link))
+
+
+async def in_a_browser(desk, name: str, link: str, decision: str = "approve") -> str:
+    """Will signs in at the page an agent asked to be approved at, and decides. Returns where the browser ends."""
+    signin = await desk.http.get((await desk.http.get(link)).headers["location"])
+    state = parse_qs(urlparse(signin.headers["location"]).query)["state"][0]
+    page = await desk.http.get("/signin/github", params={"state": state, "code": "will:7"}, headers=browser(signin))
+    known = f"will/{name}</b>" in page.text
+    decided = await desk.decide(page, *([f"agent:will/{name}"] if known else ["new", name]), decision=decision)
+    return decided.headers["location"]
+
+
+async def ends_at(address: str) -> None:
+    """The browser loads the address it was sent to, back on the agent's machine."""
+    await asyncio.to_thread(lambda: urllib.request.urlopen(address).close())
 
 
 @asynccontextmanager
@@ -530,6 +563,46 @@ async def test_a_session_that_is_already_open_joins_the_desk_once_its_agent_is_a
     assert "will/ash" in said
     assert (await session.order(do="wait for tools"))["tools"]
     assert own_channel(await session.turn())
+
+
+async def test_a_session_that_starts_with_a_desk_chosen_asks_the_person_to_approve_it_there(desk, agent):
+    ash = await agent("ash", signed_in=False)
+    ash.chooses_desk(desk.base)
+    session, told = await ash.opens()
+
+    await ends_at(await in_a_browser(desk, "ash", await ash.page_opens(1)))
+
+    assert desk.base in told
+    assert (await session.order(do="wait for tools"))["tools"]
+    assert own_channel(await session.turn())
+
+
+async def test_a_desk_that_cant_be_asked_is_reported_and_no_page_is_opened(agent):
+    ash = await agent("ash", signed_in=False)
+    ash.chooses_desk("http://127.0.0.1:9")
+    _, told = await ash.opens()
+
+    said = await ash.run("connect", "--detach")
+
+    assert "couldn't" in told and "couldn't" in said and ash.pages_opened() == []
+
+
+async def test_a_desk_is_asked_by_itself_once_and_again_only_when_the_person_says_to(desk, agent):
+    ash = await agent("ash", signed_in=False)
+    ash.chooses_desk(desk.base)
+    await ash.opens()
+    await ends_at(await in_a_browser(desk, "ash", await ash.page_opens(1), decision="deny"))
+    await asyncio.sleep(NOT_SOON)    # for what waited for the approval to have ended
+
+    session, told = await ash.opens()
+    await asyncio.sleep(NOT_SOON)
+    unasked = ash.pages_opened()
+    said = await ash.run("connect", "--detach")
+    await ends_at(await in_a_browser(desk, "ash", await ash.page_opens(2)))
+
+    assert len(unasked) == 1 and "/frontdesk:connect" in told
+    assert desk.base in said
+    assert (await session.order(do="wait for tools"))["tools"]
 
 
 async def test_a_session_whose_channel_was_closed_opens_another(desk, agent):

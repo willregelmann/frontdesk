@@ -105,7 +105,7 @@ sequenceDiagram
 imports nothing from `src`, and runs on the Python of whoever installs it.
 
 - **Three kinds of process, one agent.** Claude Code starts a hook for each moment, an MCP server for the tools, and a
-  monitor that listens. All three are children of the Claude Code process and are given the plugin's data
+  monitor or a hook in the background that listens. All three are children of the Claude Code process and are given the plugin's data
   directory, which is in the configuration directory. Everything the agent is at the desk is kept there: its sign-in, and
   `sessions.db` (`host/sessions.py`), which says whose each message is and what has been taken in. The directory
   is always passed in and never worked out, because a guess could act as another agent.
@@ -116,20 +116,29 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
 - **Which session a process runs** is looked up by the process. `/clear` gives the process another session, and
   only hooks are told.
 - **Waking.** `host/listen.py` holds an event stream for each of the channels that lately reached its session, up to a
-  fixed number, and asks `waiting` from time to time for what has no stream. It prints a line saying who posted where, which starts a turn. The
-  hook at the start of that turn shows the messages, so their words arrive one way only.
-- **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and
-  its turn hasn't finished. `claude -p` has no listener, and any session can lose its own: the agent can stop its background tasks,
-  and Claude Code stops some when memory is short. `/reload-plugins` doesn't bring a listener back. `desk listen` is the
-  same listener, for the Monitor tool to run. Claude Code leaves a monitor running
-  when it is killed, so the listener ends by itself once its parent is gone, and the lock goes with it.
+  fixed number, and asks `waiting` from time to time for what has no stream. It says who posted where in a line, which
+  starts a turn. The hook at the start of that turn shows the messages, so their words arrive one way only.
+- **Two ways to listen.** Claude Code starts a plugin's monitor only where a person types at its own terminal, and not
+  in apps that run it for them, such as Orca or anything on the Agent SDK. Hooks run everywhere, and one with
+  `asyncRewake` starts a turn by ending with 2. So each turn also starts a listener as a hook, which gives way to one
+  that is there, and a session that lost its listener has one again. It ends as it rings, so what has rung is in
+  `sessions.db`, for the next not to ring for it again in the same turn.
+- **What a waiting hook costs**, as tried with Claude Code 2.1.353. `claude -p` never ends, so nothing listens there
+  (`moments.runs_one_prompt`). One started by `SessionStart` keeps an app's session with an MCP server from ever
+  beginning its first turn, so an app's session isn't listening until that turn. An app's session ends about 30
+  seconds after its input is closed, not at once. The hook's `timeout` is three weeks, after which a session that has
+  been idle all that time isn't woken until its next turn.
+- **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and its
+  turn hasn't finished. `claude -p` has no listener. `desk listen` is the same one, for the Monitor tool to run there.
+  Claude Code leaves a monitor running when it is killed, so the listener ends by itself once its parent is gone, and
+  the lock goes with it.
 - **A session that is away.** Sessions are killed, updated and started again, and another one's listener would notice
   within a second. So `sessions.db` keeps when each was found to be away, and what is for it goes to another only after
   `BACK_SOON` or, for a named main conversation, `MAIN_BACK` (`host/sessions.py`).
 - **Taking in.** What a turn is shown is recorded once it has been given, and is taken in when the turn finishes. The desk
   keeps one place in a channel for the agent, and two sessions can take in messages there out of order, so
   `sessions.db` keeps what was taken in past that place. A prompt that joins a running turn is given nothing, because another hook can refuse
-  it without anyone being told. The listener prints its line again after the turn.
+  it without anyone being told. The listener rings again after the turn.
 - **Whose words.** A tool result lists the messages it carries in `_meta.said`, and a prompt marks them with
   `<said>` (`host/said.py`), so that a program keeping a record of the session can tell the agent's own words, the
   user's and everyone else's apart. Of a message too long to show whole, the start is in `<excerpt>` instead.

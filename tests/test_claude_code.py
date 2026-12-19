@@ -142,7 +142,7 @@ class Agent:
         return {**ours, "PYTHONPATH": str(CLOCK), "TEST_CLOCK": str(self._clock), "CLAUDE_CONFIG_DIR": str(self._config),
                 "BROWSER": str(self._browser), **({"http_proxy": self.network.address, "no_proxy": ""} if self.network else {})}
 
-    async def opens(self, session: str | None = None, *, interactive: bool = True, main: bool = False,
+    async def opens(self, session: str | None = None, *, kind: str = "terminal", main: bool = False,
                     parent: Open | None = None) -> tuple[Open, str]:
         """Start a session, or resume one by its id: as the agent's main conversation, or from within ``parent``, which
         is. Returns it and what it was told at its start."""
@@ -153,7 +153,7 @@ class Agent:
             limit=2**24, start_new_session=True, env={**self._environment, **({"AGENT_MAIN_SESSION": named} if named else {})})
         opened = Open(process, session)
         self.opened.append(opened)
-        told = await opened.order(session=session, source="resume" if resumed else "startup", interactive=interactive)
+        told = await opened.order(session=session, source="resume" if resumed else "startup", kind=kind)
         return opened, told["context"] or told["notice"]
 
     async def run(self, *command: str, typed=None) -> str:
@@ -445,7 +445,7 @@ async def test_one_session_can_wake_another_of_the_same_agent_and_never_itself(d
 async def test_agents_answering_each_other_stop_waking_a_session_until_a_person_posts(desk, agent):
     ash, rook = await agent("ash"), await agent("rook")
     session, told = await ash.opens()
-    other, _told = await rook.opens(interactive=False)
+    other, _told = await rook.opens(kind="-p")
     channel = own_channel(told)
     await session.call("invite", channel=channel, name="will/rook")
 
@@ -692,6 +692,7 @@ async def test_a_session_is_told_once_that_its_sign_in_was_withdrawn_and_the_des
     page = await desk.approvals("will", 7)
     await desk.withdraw(page, *re.findall(r'name="approval" value="([^"]+)"', page.text))
     line = await session.woken(within=40)
+    await session.turn()    # which the line starts
     quiet_from = time.time()
     again = await session.woken(within=20)
     asked = network.count(since=quiet_from)
@@ -746,7 +747,7 @@ async def test_what_one_session_took_in_is_never_brought_to_another(desk, agent)
 async def test_a_session_nothing_can_wake_is_open_until_it_ends(desk, agent):
     ash = await agent("ash")
     main, _told = await ash.opens(main=True)
-    headless, _told = await ash.opens(interactive=False)
+    headless, _told = await ash.opens(kind="-p")
 
     await headless.turn_begins()
     channel = body(await headless.call("open", members=["will"]))["channel"]
@@ -852,11 +853,10 @@ async def test_a_session_is_told_how_to_reach_another_and_when_a_post_reaches_no
     assert len(heard["content"]) == 1 and own_channel(told_main) in unheard["content"][1]["text"]
 
 
-async def test_a_session_that_lost_its_listener_says_so_and_what_comes_for_it_goes_to_one_that_has_one(desk, agent):
+async def test_a_session_with_no_listener_says_so_and_what_comes_for_it_goes_to_one_that_has_one(desk, agent):
     ash = await agent("ash")
-    session, told = await ash.opens()
-    assert "nothing is listening" not in await session.turn()
-    await session.order(do="stop the monitor")
+    session, told = await ash.opens(kind="-p")
+    assert "nothing listens" not in await session.turn()
     await ash.later(STARTED)
 
     async with acting(desk, "will", 7) as will:
@@ -869,12 +869,75 @@ async def test_a_session_that_lost_its_listener_says_so_and_what_comes_for_it_go
 
         [command] = re.findall("exec .* listen", shown)
         await session.order(do="monitor", command=command)
-        await will("post", channel=own_channel(told), text="once it listens again")
+        await will("post", channel=own_channel(told), text="once it listens")
         assert await session.woken(within=30)
 
-    assert "nothing is listening" in shown and "with no other session open" in shown
+    assert "nothing listens" in shown and "with no other session open" in shown
     again = await session.turn()
-    assert "once it listens again" in again and "with another" not in again and "nothing is listening" not in again
+    assert "once it listens" in again and "with another" not in again and "nothing listens" not in again
+
+
+@pytest.mark.parametrize("kind", ["terminal", "app"])
+async def test_a_session_can_be_woken_again_after_each_turn_a_message_started(desk, agent, kind):
+    session, told = await (await agent("ash")).opens(kind=kind)
+    await session.turn()    # an app's has nothing listening before its first
+
+    async with acting(desk, "will", 7) as will:
+        for words in ("one", "two", "three"):
+            await will("post", channel=own_channel(told), text=words)
+            assert await session.woken()
+            assert [said for _by, _id, said in marks(await session.turn())] == [words]
+            assert await session.woken(within=NOT_SOON) is None
+
+
+@pytest.mark.parametrize("kind", ["terminal", "app"])
+async def test_a_message_rings_once_in_a_turn_however_often_something_begins_to_listen(desk, agent, kind):
+    session, told = await (await agent("ash")).opens(kind=kind)
+    await session.turn_begins()
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="during it")
+    line = await session.woken()
+    await session.order(do="prompt during the turn", text=line)    # as a line that joins the turn does
+
+    assert line and await session.woken(within=NOT_SOON * 2) is None
+    await session.turn_finishes()
+    assert await session.woken() and "during it" in await session.turn()
+
+
+@pytest.mark.parametrize("kind", ["terminal", "app"])
+async def test_a_session_that_lost_its_listener_has_one_again_from_its_next_turn(desk, agent, kind):
+    session, told = await (await agent("ash")).opens(kind=kind)
+    await session.turn()
+    await session.order(do="stop listening")
+    await session.turn()
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="are you back?")
+    assert await session.woken() and "are you back?" in await session.turn()
+
+
+@pytest.mark.parametrize("kind", ["terminal", "app"])
+async def test_a_message_rings_once_and_listeners_dont_pile_up_however_many_turns_a_session_has(desk, agent, kind):
+    session, told = await (await agent("ash")).opens(kind=kind)
+    for _ in range(4):
+        await session.turn()
+    await asyncio.sleep(NOT_SOON * 2)
+    waiting = (await session.order(do="listening"))["processes"]
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="once")
+
+    # A monitor that started after the first turn's hook stands by to take its place.
+    assert len(waiting) <= (2 if kind == "terminal" else 1)
+    assert await session.woken() and await session.woken(within=NOT_SOON) is None
+
+
+async def test_nothing_is_left_waiting_in_a_session_that_ends_with_its_prompt(desk, agent):
+    session, _told = await (await agent("ash")).opens(kind="-p")
+    await session.turn()
+    await asyncio.sleep(NOT_SOON)
+
+    assert (await session.order(do="listening"))["processes"] == []
 
 
 async def test_a_session_started_from_the_main_conversation_isnt_the_main_one(desk, agent):
@@ -936,7 +999,7 @@ async def test_a_session_started_twice_in_quick_succession_has_one_channel(desk,
 async def test_a_message_posted_before_a_session_has_a_listener_or_a_turn_is_for_that_session(desk, agent):
     ash = await agent("ash")
     main, _told = await ash.opens(main=True)
-    starting, told = await ash.opens(interactive=False)
+    starting, told = await ash.opens(kind="-p")
 
     await main.call("post", channel=own_channel(told), text="welcome")
 

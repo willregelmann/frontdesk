@@ -28,8 +28,24 @@ def tools(asked: Namespace) -> None:
     tools_.serve(Host(asked.data), os.getppid())
 
 
+def wake(asked: Namespace) -> None:
+    """Claude Code starts a turn when a hook that it runs in the background ends with 2, and shows it what the hook said."""
+    def ring(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+        sys.exit(2)
+
+    if not moments.runs_one_prompt():
+        Listener(Host(asked.data), int(os.environ["CLAUDE_PID"]), ring).run(unless_another_does=True)
+
+
 def listen(asked: Namespace) -> None:
-    Listener(Host(asked.data), int(os.environ["CLAUDE_PID"])).run()
+    def say(line: str) -> None:
+        try:
+            print(line, flush=True)
+        except BrokenPipeError:
+            sys.exit("nothing reads what this prints any more")
+
+    Listener(Host(asked.data), int(os.environ["CLAUDE_PID"]), say).run()
 
 
 def connect(asked: Namespace) -> str | None:

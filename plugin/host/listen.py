@@ -103,9 +103,9 @@ class Listener:
                 ringing.setdefault(channel, []).insert(0, message)
         said = []
         for channel, messages in ringing.items():
-            by_agents = [] if all(by_person(m) for m in messages) else (
+            by_agents = [] if all(by_person(m) or self.host.held(m) for m in messages) else (
                 self.host.unanswered_by_people(session, channel)[:WAKINGS])
-            waking = [m for m in messages if by_person(m) or m["n"] in by_agents]
+            waking = [m for m in messages if by_person(m) or self.host.held(m) or m["n"] in by_agents]
             if waking:
                 self._rung.update((channel, m["n"]) for m in waking)
                 said.append(f"new in {channel}, up to message {waking[-1]['n']}, from "

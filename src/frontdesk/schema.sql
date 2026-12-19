@@ -78,6 +78,9 @@ CREATE INDEX IF NOT EXISTS messages_posted_at ON messages (channel, posted_at);
 -- Which of its sessions the sender says posted this. Nothing checks it. Null when the sender didn't say.
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS session text;
 
+-- The time it was held until, for a message that was.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS held_until timestamptz;
+
 CREATE OR REPLACE FUNCTION messages_are_only_added() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'messages are only ever added to a channel';
@@ -92,7 +95,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     sender uuid NOT NULL REFERENCES identities (id),
     name_hash text NOT NULL,
     channel text NOT NULL,
-    state text NOT NULL CHECK (state IN ('accepted', 'refused')),
+    state text NOT NULL,
     reason text,
     message uuid REFERENCES messages (id),
     at timestamptz NOT NULL DEFAULT now(),
@@ -100,6 +103,29 @@ CREATE TABLE IF NOT EXISTS attempts (
     CHECK ((state = 'refused') = (reason IS NOT NULL)),
     CHECK ((state = 'accepted') = (message IS NOT NULL))
 );
+
+ALTER TABLE attempts DROP CONSTRAINT IF EXISTS attempts_state_check,
+    ADD CONSTRAINT attempts_state_check CHECK (state IN ('held', 'taken back', 'accepted', 'refused'));
+
+-- What is held until its time. A row goes when its message appears, is refused or is taken back.
+CREATE TABLE IF NOT EXISTS held (
+    sender uuid NOT NULL,
+    name_hash text NOT NULL,
+    -- The name of the attempt as a JSON string, which writes out what Postgres can't hold.
+    attempt text NOT NULL,
+    channel text NOT NULL REFERENCES channels (id),
+    text text NOT NULL,
+    answers bigint,
+    arrive text NOT NULL,
+    for_members uuid[] NOT NULL,
+    sender_place bigint NOT NULL,
+    session text,
+    until timestamptz NOT NULL,
+    PRIMARY KEY (sender, name_hash),
+    FOREIGN KEY (sender, name_hash) REFERENCES attempts (sender, name_hash) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE INDEX IF NOT EXISTS held_until ON held (until);
 
 DROP TABLE IF EXISTS posts;
 

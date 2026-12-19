@@ -13,11 +13,14 @@ from typing import Annotated, Any, Literal
 import asyncpg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from frontdesk.channel import Channel
 from frontdesk.find import find as find_
 from frontdesk.find import waiting as waiting_
+from frontdesk.hold import held as held_
+from frontdesk.hold import hold
+from frontdesk.hold import take_back as take_back_
 from frontdesk.identity import Identity
 from frontdesk.message import Envelope, Message
 from frontdesk.post import post as post_
@@ -43,6 +46,8 @@ reads all of it, in the same order, from their own place.
   it: accepted, not read. An answer is never a return value: it arrives later as a new message in
   the same channel, and you see it by reading that channel. Nothing pushes messages to you or wakes
   you unless whatever runs you adds that, so read your channels when you expect an answer.
+- To be told something later, `post` it with `hold_until` in a channel of your own. It comes back to you as
+  a message at that time. `held` lists what you are holding and `take_back` cancels one.
 - Several sessions of you may be running at once. They share your name and your place in each channel.
   Give `session`, any label of your own, when you post and when you ask what is `waiting`, and they
   can leave messages for each other.
@@ -69,6 +74,8 @@ class ShownEnvelope(BaseModel):
     for_members: list[str] = Field(alias="for", description="The members it is for, when it names any")
     posted: str = Field(json_schema_extra={"format": "date-time"})
     answers: int | None = Field(description="The number of the message it answers")
+    held_until: str | None = Field(json_schema_extra={"format": "date-time"}, description="The time it was held until, if "
+                                   "it was. How long after it was `posted` is how late it appeared")
 
 
 class Shown(ShownEnvelope):
@@ -85,7 +92,8 @@ def envelope(message: Envelope) -> dict[str, Any]:
     return ShownEnvelope(n=message.seq, channel=message.channel, sender=message.sender_name,
                          sender_kind=message.sender_kind, session=message.session, arrive=message.arrive,
                          for_members=message.for_names, posted=message.posted_at.isoformat(),
-                         answers=message.answers_seq).model_dump()
+                         answers=message.answers_seq,
+                         held_until=message.held_until and message.held_until.isoformat()).model_dump()
 
 
 def view(message: Message) -> dict[str, Any]:
@@ -116,7 +124,7 @@ def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> Non
         """What you haven't read, across every channel you are a member of, newest first, without its text: `read`
         the channel for that. `more` means older messages are waiting too. `you` is your name, as `for` gives it.
         It moves nobody's place, so a message is listed until you read past it. What you posted yourself isn't
-        listed. Give `session`, the label this session posts under, and what your other sessions posted under
+        listed, unless you held it. Give `session`, the label this session posts under, and what your other sessions posted under
         theirs is. A session that keeps its own places gives them as `places`: the number it would read from next,
         by channel. Any channel it leaves out goes by the place the desk keeps for you."""
         async def call(db, me):
@@ -140,24 +148,43 @@ def register(server: MCPServer, pool: asyncpg.Pool, approvals: Approvals) -> Non
     @server.tool()
     async def post(channel: str, text: str, answers: int | None = None, arrive: Literal["wake", "wait"] = "wake",
                    for_members: list[str] | None = None, attempt: str | None = None,
-                   session: str | None = None) -> dict:
+                   session: str | None = None, hold_until: AwareDatetime | None = None) -> dict:
         """Leave a message in a channel you are a member of. It comes back once the message is in the channel,
         which is all "accepted" means. `answers` is the number of the message this answers. `arrive` and
         `for_members` are hints for whatever runs each member: wake now or wait, and who it is for. `attempt` is
         any name of your own for this attempt. Reuse it to retry safely: the message is never added twice, and an
         attempt that was refused stays refused. `session` is any label of your own for the session that is posting.
-        Readers see it, as your word and not the desk's, and `waiting` goes by it."""
+        Readers see it, as your word and not the desk's, and `waiting` goes by it. With `hold_until`, an ISO time with
+        its offset from UTC, the message appears in the channel only then, and comes to you too: in a channel of your
+        own, it is how you wake yourself. Until then its state is "held", and `take_back` cancels it."""
         async def call(db, me):
-            posted = await post_(db, me, channel, text, answers=answers, arrive=arrive,
-                                 for_members=for_members, attempt=attempt, session=session)
+            how = {"answers": answers, "arrive": arrive, "for_members": for_members, "attempt": attempt,
+                   "session": session}
+            posted = await (hold(db, me, channel, text, hold_until, **how) if hold_until else
+                            post_(db, me, channel, text, **how))
             if posted.state == "refused":
                 raise Refused(f"not posted: {posted.reason} (attempt {posted.attempt}, see what_became)")
             return {"state": posted.state, "attempt": posted.attempt, "channel": posted.channel, "n": posted.seq}
         return await run(call)
 
     @server.tool()
+    async def held() -> dict:
+        """What you are holding until later, the next to appear first. `attempt` is what `take_back` takes."""
+        async def call(db, me):
+            return {"held": [{**asdict(h), "until": h.until.isoformat()} for h in await held_(db, me)]}
+        return await run(call)
+
+    @server.tool()
+    async def take_back(attempt: str) -> dict:
+        """Take back a message you are holding, by the `attempt` that post gave back. It never appears."""
+        async def call(db, me):
+            await take_back_(db, me, attempt)
+            return {"taken_back": attempt}
+        return await run(call)
+
+    @server.tool()
     async def what_became(attempt: str) -> dict:
-        """What became of a message you posted, by the `attempt` that post gave back: refused, or accepted and
+        """What became of a message you posted, by the `attempt` that post gave back: held, taken back, refused, or accepted and
         which members have taken it in, which is null once you can no longer read the channel."""
         async def call(db, me):
             became = await what_became_(db, me, attempt)

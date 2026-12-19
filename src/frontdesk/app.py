@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -21,7 +23,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 
-from frontdesk import store, telemetry, tools
+from frontdesk import hold, store, telemetry, tools
 from frontdesk.deliver import Arrivals
 from frontdesk.events import Events
 from frontdesk.signin import SCOPE, Approvals, GitHubApp, Pages, ThisMachine, WayIn
@@ -64,9 +66,15 @@ def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str
                             enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
                         revocation_options=RevocationOptions(enabled=True), required_scopes=[SCOPE])
     arrivals = Arrivals(pool)
+
+    @asynccontextmanager
+    async def running(_server: MCPServer) -> AsyncIterator[None]:
+        async with arrivals.running(), hold.running(pool, arrivals):
+            yield
+
     server = MCPServer("frontdesk", instructions=tools.INSTRUCTIONS, auth_server_provider=approvals, auth=auth,
                        extensions=[Events(pool, arrivals, approvals)], middleware=[telemetry.Refusals()],
-                       lifespan=arrivals.running)
+                       lifespan=running)
     tools.register(server, pool, approvals)
     pages = Pages(approvals, way_in, secret_key)
     server.custom_route("/", ["GET"])(pages.visit)

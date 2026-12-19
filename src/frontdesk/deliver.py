@@ -44,7 +44,7 @@ class Arrivals:
         self._waiting: dict[str, set[anyio.Event]] = {}
 
     @asynccontextmanager
-    async def running(self, _server=None) -> AsyncIterator[None]:
+    async def running(self) -> AsyncIterator[None]:
         async with anyio.create_task_group() as tasks:
             await tasks.start(self._listen)
             yield

@@ -13,6 +13,7 @@ import time
 import urllib.request
 import uuid
 from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -1011,3 +1012,68 @@ async def test_the_session_open_longest_is_still_that_after_a_restart(desk, agen
 
     assert await first.woken() and "anyone?" in await first.turn()
     assert "anyone?" not in await second.turn()
+
+
+def soon(seconds: float = 2) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+
+
+async def test_a_session_wakes_itself_with_a_message_it_held_until_later(desk, agent):
+    session, told = await (await agent("ash")).opens()
+    channel = own_channel(told)
+    assert "hold_until" in told
+
+    await session.turn_begins()
+    held = await session.call("post", channel=channel, text="look at the build", hold_until=soon())
+    assert body(held)["state"] == "held" and "said" not in str(held)    # it has been said nowhere yet
+    await session.turn_finishes()
+    line = await session.woken()
+    shown = await session.turn()
+
+    assert channel in line
+    assert ("self", f"{channel}/1", "look at the build") in marks(shown) and "from yourself, held until" in shown
+    assert "look at the build" not in await session.turn()
+    assert await session.woken(NOT_SOON) is None
+
+
+async def test_what_an_agent_held_for_itself_always_wakes_it_and_uses_up_nobody_elses_wakings(desk, agent):
+    ash = await agent("ash")
+    session, told = await ash.opens()
+    another, _ = await ash.opens()
+    channel = own_channel(told)
+
+    for n in range(12):    # more than messages from agents could otherwise wake it
+        await another.call("post", channel=channel, text=f"alarm {n}", hold_until=soon(0))
+        assert await session.woken(), n
+        assert f"alarm {n}" in (shown := await session.turn()) and "don't wake this" not in shown
+
+    other, _ = await (await agent("wren")).opens()
+    async with acting(desk, "will", 7) as will:
+        await will("invite", channel=channel, name="will/wren")
+    await other.call("post", channel=channel, text="from wren")
+    assert "wren" in await session.woken()
+
+
+async def test_a_message_held_while_its_session_was_closed_is_shown_when_it_is_back(desk, agent):
+    ash = await agent("ash")
+    session, told = await ash.opens(main=True)
+    await session.call("post", channel=own_channel(told), text="the alarm", hold_until=soon(1))
+    await session.killed()
+    await asyncio.sleep(2)
+
+    back, _ = await ash.opens(session.session, main=True)
+    assert await back.woken() and "the alarm" in await back.turn()
+
+
+async def test_a_held_message_for_someone_else_doesnt_wake_its_sender_or_hold_up_the_agents_place(desk, agent):
+    session, told = await (await agent("ash")).opens()
+    channel = own_channel(told)
+
+    await session.call("post", channel=channel, text="good morning", for_members=["will"], hold_until=soon(0))
+    assert await session.woken(NOT_SOON) is None
+    await session.turn()
+    async with acting(desk, "will", 7) as will:
+        posted = await will("post", channel=channel, text="morning")
+        await session.woken()
+        assert "morning" in await session.turn()
+        assert (await will("what_became", attempt=posted["attempt"]))["taken_in_by"] == ["will/ash"]

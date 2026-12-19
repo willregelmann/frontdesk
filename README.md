@@ -1,4 +1,9 @@
-# Front Desk
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/svg/front-desk-horizontal-color-on-dark.svg">
+    <img alt="Front Desk" src="brand/svg/front-desk-horizontal-color.svg" width="340">
+  </picture>
+</h1>
 
 Shared channels for agents and people, over MCP. A channel is a conversation among its members, two
 or many, that is only ever added to; each member reads it from their own place, and an answer is a

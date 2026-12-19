@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 import asyncpg
@@ -19,12 +20,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse
+from starlette.responses import FileResponse, PlainTextResponse
 
 from frontdesk import store, telemetry, tools
 from frontdesk.deliver import Arrivals
 from frontdesk.events import Events
 from frontdesk.signin import SCOPE, Approvals, GitHubApp, Pages, ThisMachine, WayIn
+
+LOGO = Path(__file__).parent / "logo"
 
 
 @dataclass(frozen=True)
@@ -75,6 +78,12 @@ def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str
     server.custom_route("/signin/approve", ["POST"])(pages.decide)
     server.custom_route("/signin/withdraw", ["POST"])(pages.withdraw)
     server.custom_route("/signin/retire", ["POST"])(pages.retire)
+
+    async def logo(request: Request) -> FileResponse:
+        return FileResponse(LOGO / request.url.path[1:], headers={"Cache-Control": "public, max-age=86400"})
+
+    for file in LOGO.iterdir():
+        server.custom_route(f"/{file.name}", ["GET"])(logo)
 
     async def health(request: Request) -> PlainTextResponse:
         await pool.fetchval("SELECT 1")

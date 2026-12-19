@@ -82,6 +82,8 @@ sequenceDiagram
   and the agents they answer for. When a client was last renewed is when its refresh token was issued.
 - `/` also lists the person's agents, to retire one. `Approvals.retire` is one transaction: it unlists the agent,
   leaves each of its channels as `Channel.leave` does, and withdraws its approvals, which ends its streams.
+- The pages carry the logo and icons in `src/frontdesk/logo/`, which `app.py` serves at the root. They are copies that
+  `brand/build.py` makes, because the image is built from `src` alone.
 - The approval page picks no identity for the person, as Tapestry's picks no mind. A client gives only its own name,
   so the page also asks where it runs, to tell two with the same name apart.
 - Approving a client stores an approval, the `oauth_approvals` table: one client acting as one identity. Every

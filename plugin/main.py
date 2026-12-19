@@ -3,6 +3,7 @@
     DATA hook               a moment in a session, described on stdin as Claude Code hands it to a hook
     DATA tools              the desk's tools, as an MCP server on stdin and stdout
     DATA listen             a line for each time messages should start a turn in the session that started this
+    DATA wake               the same as a hook in the background, which ends with the first line
     DATA connect [ADDRESS]  sign this agent in to a desk, once a person approves it
     DATA disconnect         withdraw that approval
     DATA journal            what this agent's sessions have said they did
@@ -22,7 +23,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="desk", description="This agent's place at a Front Desk.")
     parser.add_argument("data", type=Path, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    for name in ("hook", "tools", "listen"):
+    for name in ("hook", "tools", "listen", "wake"):
         commands.add_parser(name)
     connect = commands.add_parser("connect", help="sign this agent in, once a person approves it in a browser")
     connect.add_argument("address", nargs="?", help="where the desk is, such as https://desk.example.com (default: the "

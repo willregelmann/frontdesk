@@ -1,1 +1,1 @@
-machine-signin @ https://github.com/willregelmann/tapestry/archive/3d3744cda9faf1d63a8517a87196b90e4e731329.zip#subdirectory=machine-signin
+machine-signin @ https://github.com/willregelmann/tapestry/archive/3d3744cda9faf1d63a8517a87196b90e4e731329.zip#subdirectory=machine-signin&sha256=d313c024d9e622e8ab0eb12a97b3e0ed6140143a1a0638dd94ee6f4a7066cb04

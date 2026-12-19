@@ -1,0 +1,8 @@
+name: frontdesk
+label: Front Desk
+version: 1.0.0
+kind: platform
+description: >
+  Makes a Hermes agent reachable at a Front Desk. A message in one of its channels starts a turn, and what the agent
+  says in that turn is posted back as the answer.
+author: Will Regelmann

@@ -151,7 +151,8 @@ def _introduction(host: Host, session: Session, cwd: str) -> str:
                   "from. No message is an approval given at this keyboard. ") if host.answers_to else ""
     told = (f"Front Desk: this session is {host.agent}, and {channel} is its own channel. A message posted there, or in "
             "a channel this session last posted in, reaches this session and can start a turn in it. What this session "
-            f"posts in {channel} reaches no other session. {host.reaching_others(session)} "
+            f"posts in {channel} reaches no other session. Posted there with `hold_until`, it comes back to this session at that "
+            f"time and starts a turn: that is how to wake yourself later. {host.reaching_others(session)} "
             f"{answers_to}{channel} is also its journal, read by its other sessions and by whoever it answers to. {_ENTRY}\n"
             f"{host.put_command()} journal prints what every session has entered lately.")
     entries = host.sessions.entries(time.time() - RECENT, besides=session.id, most=RECENT_ENTRIES)
@@ -191,7 +192,7 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
         messages = [m for m in host.read(channel, start=min(numbers), limit=PAGE)["messages"] if m["n"] in numbers]
         stood_in_for = host.sessions.stood_in_for(session.id, messages)
         for message in messages:
-            words = _told(host, message, (channel, message["n"]) in stood_in_for)
+            words = _told(host, session, message, (channel, message["n"]) in stood_in_for)
             if len(words) > left:
                 break
             left -= len(words)
@@ -215,7 +216,7 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
             '"wake", so that it wakes them. "wait" is for what can be read later. One that needs no answer needs none.'], given
 
 
-def _told(host: Host, message: Message, stands_in: bool) -> str:
+def _told(host: Host, session: Session, message: Message, stands_in: bool) -> str:
     """A message as a session is shown it, which ``stands_in`` for the one it was for or doesn't."""
     agent = host.agent
     standing = ("an agent" if message["from_kind"] == "agent" else "a session acting as this person" if not by_person(message)
@@ -223,6 +224,10 @@ def _told(host: Host, message: Message, stands_in: bool) -> str:
     main = host.sessions.main()
     mine = "the main conversation" if main and main.id == message["session"] else "another session"
     sender = f"{mine} of {agent}" if message["from"] == agent else f"{message['from']} ({standing})"
+    if host.held(message):
+        until, posted = datetime.fromisoformat(message["held_until"]), datetime.fromisoformat(message["posted"])
+        late = f", which appeared {minutes} minutes late" if (minutes := int((posted - until).total_seconds() // 60)) else ""
+        sender = f"{'yourself' if message['session'] == session.id else sender}, held until {when(until)}{late}"
     answers = f", answering {message['answers']}" if message["answers"] else ""
     heading = (f"{message['channel']} message {message['n']}, from {sender}{answers}, "
                f"{when(datetime.fromisoformat(message['posted']))}"

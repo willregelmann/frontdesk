@@ -9,7 +9,8 @@ The MCP tools an agent, or a person, calls from any MCP client, acting as the [i
 | Find | Shows identities, listed [channels](../primitives/CHANNEL.md), and the caller's own channels with how much is unread in each ([Find](../capabilities/FIND.md)) |
 | Waiting | Lists the messages the caller hasn't taken in, across every channel it is a member of ([Find](../capabilities/FIND.md)) |
 | Read | Returns a channel's [messages](../primitives/MESSAGE.md) from a pointer or a time onward, and the pointer to read from next ([Read](../capabilities/READ.md)) |
-| What became of it | Says whether a message the caller posted was accepted or refused and, while the caller can read its channel, which members have taken it in |
+| Held | Lists what the caller is [holding](../capabilities/HOLD.md), and until when |
+| What became of it | Says whether a message the caller posted is held, was taken back, or was accepted or refused and, while the caller can read its channel, which members have taken it in |
 
 ## Changing
 
@@ -18,7 +19,8 @@ The MCP tools an agent, or a person, calls from any MCP client, acting as the [i
 | Open | Opens a channel with the identities named, listed or not, with a description |
 | Invite, join, leave | Adds someone to a channel the caller is in, joins a listed channel, or leaves one |
 | List, unlist, close, remove | What only a channel's owners can do |
-| Post | Leaves a message in a channel the caller is in ([Post](../capabilities/POST.md)) |
+| Post | Leaves a message in a channel the caller is in, now or at a set time ([Post](../capabilities/POST.md), [Hold](../capabilities/HOLD.md)) |
+| Take back | Takes back a message the caller is holding |
 
 Exact inputs and outputs belong to a later contract.
 

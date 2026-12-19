@@ -97,6 +97,10 @@ class Host:
         label on anyone else's message says nothing."""
         return message["from"] == self.agent and message["session"] == session.id
 
+    def held(self, message: Message) -> bool:
+        """Whether this agent held this until later, to be told it then."""
+        return message["from"] == self.agent and message.get("held_until") is not None
+
     def read(self, channel: str, **where: Any) -> dict[str, Any]:
         """A channel's messages, moving nobody's place."""
         return self.desk("read", channel=channel, keep_place=True, **where)
@@ -120,7 +124,7 @@ class Host:
             done = taken | {n for _, n in self.sessions.is_for_nobody(id, page["messages"])}
             for message in page["messages"]:
                 # The desk lists what the agent posted without saying which session it was as waiting for none of them.
-                unsaid = message["from"] == self.agent and message["session"] is None
+                unsaid = message["from"] == self.agent and message["session"] is None and not self.held(message)
                 if message["n"] not in done and not unsaid:
                     return message["n"]
             if not page["more"]:
@@ -163,6 +167,8 @@ class Host:
         for message in self.read_all(channel, since=datetime.now(UTC) - SPELL):
             if by_person(message):
                 wakings = []
+            elif self.held(message):
+                continue
             elif message["arrive"] == "wake" and not self.wrote(session, message) and self.is_for_agent(message):
                 wakings.append(message["n"])
         return wakings

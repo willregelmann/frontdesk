@@ -7,6 +7,7 @@ What to say, in which channel and how urgently takes judgment, so the sender mak
 ## Invariants
 
 - **Post comes back as soon as the message is in the channel, and says only that.** It never implies any member has read it.
+- A post can be [held](HOLD.md) until a time. It comes back as soon as the desk has it, and says it is held, never that it is in the channel.
 - **Every attempt to post leaves a record the sender can look up,** including the ones refused, with why.
 - A sender can name an attempt. Posting again under the same name is the same attempt, with the same outcome, and one sender's names never meet another's.
 - A post from someone who isn't a member is refused. Joining a listed channel, or opening a new one, is up to them.

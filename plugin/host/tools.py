@@ -129,6 +129,8 @@ class Tools:
                 sessions.use(session.id, said["joined"])
             case "leave":
                 sessions.drop(said["left"])
+            case "post" if said["state"] == "held":
+                sessions.use(session.id, said["channel"])    # nothing is in the channel yet
             case "post":
                 carry(result, [entry(name(said["channel"], said["n"]), agent, agent, arguments["text"])])
                 self._posted(session, arguments, said, result)

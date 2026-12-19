@@ -227,23 +227,29 @@ class Channel:
             channel._refuse_unless_owner()
             await db.execute("UPDATE channels SET closed_at = coalesce(closed_at, now()) WHERE id = $1", id)
 
+    async def refuse_post(self, db: asyncpg.Connection, *, answers: int | None, for_members: list[UUID]) -> None:
+        """Refuse a message that whoever sees the channel as this can't post in it."""
+        self._refuse_unless_member("post")
+        self._refuse_if_closed()
+        strangers = await db.fetchval(
+            "SELECT string_agg(name, ', ' ORDER BY name) FROM identities WHERE id = ANY ($2) AND id NOT IN "
+            "(SELECT identity FROM members WHERE channel = $1 AND left_at IS NULL)", self.id, for_members)
+        if strangers:
+            raise Refused(f"not members of {self.id}: {strangers}")
+        if answers is not None and not 1 <= answers < self.end:
+            raise Refused(f"there is no message {answers} in {self.id} for it to answer")
+
     @classmethod
     async def append(cls, db: asyncpg.Connection, sender: Identity, id: str, text: str, *, answers: int | None,
-                     arrive: str, for_members: list[Identity], session: str | None) -> UUID:
-        """Add a message at the end, in the one order every member reads. Returns the message's id."""
+                     arrive: str, for_members: list[UUID], session: str | None, sender_place: int | None = None,
+                     held_until: datetime | None = None) -> UUID:
+        """Add a message at the end, in the one order every member reads. Returns the message's id. One that was held
+        was written when its sender's place was ``sender_place``."""
         async with cls._changing(db, sender, id) as channel:
-            channel._refuse_unless_member("post")
-            channel._refuse_if_closed()
-            members = {row["identity"] for row in await db.fetch(
-                "SELECT identity FROM members WHERE channel = $1 AND left_at IS NULL", id)}
-            strangers = [i.name for i in for_members if i.id not in members]
-            if strangers:
-                raise Refused(f"not members of {id}: {', '.join(strangers)}")
-            if answers is not None and not 1 <= answers < channel.end:
-                raise Refused(f"there is no message {answers} in {id} for it to answer")
+            await channel.refuse_post(db, answers=answers, for_members=for_members)
             message = await Message.add(db, id, channel.end, sender.id, text, answers=answers, arrive=arrive,
-                                        for_members=[i.id for i in for_members], sender_place=channel.place,
-                                        session=session)
+                                        for_members=for_members, sender_place=sender_place or channel.place,
+                                        session=session, held_until=held_until)
             await db.execute("UPDATE channels SET last_seq = $2 WHERE id = $1", id, channel.end)
             return message
 
@@ -285,8 +291,9 @@ class Listing(Channel):
 
 def _waits(place: str) -> str:
     """Whether a message m is waiting for identity $1, in its session $2, when their place in its channel is
-    ``place``. Their own message is, when both it and they say which session they are and the two differ."""
-    return f"m.seq >= {place} AND (m.sender <> $1 OR m.session <> $2)"
+    ``place``. Their own message is, when both it and they say which session they are and the two differ, or when they
+    held it."""
+    return f"m.seq >= {place} AND (m.sender <> $1 OR m.session <> $2 OR m.held_until IS NOT NULL)"
 
 
 _LISTINGS = f"""

@@ -1,16 +1,17 @@
-"""Listening: one line printed for each time messages should start a turn in the session that started this.
+"""Listening: one line said for each time messages should start a turn in the session that started this.
 
-The line says who posted and where, and never what they said: the turn it starts is shown that as it begins, with
+A hook that listens ends as it says it, and another takes its place when the turn begins, so what has been said is kept
+with the session. The line says who posted and where, and never what they said: the turn it starts is shown that as it begins, with
 whatever else is waiting.
 """
 
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import closing
 from typing import IO
 
@@ -19,30 +20,32 @@ from machine_signin import NotSignedIn, SignInError
 from host.desk import Refused
 from host.host import WAKINGS, Host, Message, by_person
 from host.running import LISTENER
-from host.sessions import Key, Session
+from host.sessions import Session
 
 LOOK_EVERY, LOOK_SELDOM = 15, 300   # seconds between looks: while the desk answers, and the most while it doesn't
 STREAMS = 20                        # the most channels with a stream: a message in another is found by the next look
 NOTICE_EVERY = 1                    # seconds between looks at whether Claude Code is still there, and which session it runs
+GIVES_WAY = 3                       # seconds another has to show that it is listening, and not just ending or being looked for
 
 
 class Listener:
-    def __init__(self, host: Host, process: int) -> None:
-        self.host, self.process = host, process
+    def __init__(self, host: Host, process: int, say: Callable[[str], None]) -> None:
+        self.host, self.process, self.say = host, process, say
         self._beside: IO | None = None
         self._turns: tuple[str, int, int] | None = None   # the session, and how many of its turns had finished and failed
-        self._rung: set[Key] = set()                      # the messages a line was printed for since
         self._arrived = threading.Event()                 # a stream says there is something to look for
         self._due, self._delay = 0.0, LOOK_EVERY          # when the next look is, whatever the streams say
-        self._refused: tuple[int, int] | None = None      # the sign-in the desk no longer accepts
         self._wanted: set[str] = set()                    # the channels to have a stream for
         self._streams: set[str] = set()                   # those with one
         self._tried: set[str] = set()                     # those one was opened for since the last look that was due
 
-    def run(self) -> None:
-        """Listen for whichever session the process runs, until the process ends."""
+    def run(self, unless_another_does: bool = False) -> None:
+        """Listen for whichever session the process runs, until the process ends. Only one does at a time."""
+        began = time.monotonic()
         while os.getppid() == self.process:
             self._beside = self._beside or self.host.sessions.running.beside(self.process, LISTENER)
+            if not self._beside and unless_another_does and time.monotonic() - began > GIVES_WAY:
+                return
             if self._beside:
                 try:
                     self._listen()
@@ -56,14 +59,14 @@ class Listener:
         arrived = self._arrived.is_set()
         self._arrived.clear()
         session = self.host.sessions.running_in(self.process)
-        if session is None or time.time() < session.again or self._refused == self._signin():
+        if session is None or time.time() < session.again:
             return
-        self._refused = None
+        signin = self._signin()
+        if self.host.sessions.was_told_of_refusal(session.id, signin):
+            return
         turns = (session.id, session.finished, session.failed)
         if turns != self._turns:
-            # A line printed during a turn may have joined it and brought nothing, and a turn that failed took nothing in.
-            self._turns, arrived = turns, True
-            self._rung.clear()
+            self._turns, arrived = turns, True   # what rang before rings again, if that turn didn't take it in
         due = time.monotonic() >= self._due
         if due:
             self._tried.clear()
@@ -71,10 +74,11 @@ class Listener:
             try:
                 self._look(session)
             except NotSignedIn as refusal:
-                self._refused, self._due = self._signin(), 0.0
+                self._due = 0.0
+                self.host.sessions.told_of_refusal(session.id, signin)
                 if self.host.desk.signin.known:
-                    self._print(f"{refusal}. No message reaches this agent until a person approves it again, with: "
-                                f"{self.host.put_command()} connect {self.host.desk.signin.known['url']}")
+                    self._say(f"{refusal}. No message reaches this agent until a person approves it again, with: "
+                              f"{self.host.put_command()} connect {self.host.desk.signin.known['url']}")
                 return
             except (SignInError, Refused):
                 self._look_later()
@@ -87,19 +91,20 @@ class Listener:
         self._delay = min(self._delay * 2, LOOK_SELDOM)
         self._due = time.monotonic() + self._delay
 
-    def _signin(self) -> tuple[int, int]:
+    def _signin(self) -> str:
         """Which sign-in this agent has now. Only another can be accepted after one was refused."""
         try:
             file = self.host.desk.signin.file.stat()
-            return file.st_ino, file.st_mtime_ns
+            return f"{file.st_ino} {file.st_mtime_ns}"
         except FileNotFoundError:
-            return 0, 0
+            return "none"
 
     def _look(self, session: Session) -> None:
         ringing: dict[str, list[Message]] = {}
+        rung = self.host.sessions.rung(session.id)
         for message in self.host.waiting(session):
             channel, n = message["channel"], message["n"]
-            if message["arrive"] == "wake" and self.host.is_for_agent(message) and (channel, n) not in self._rung:
+            if message["arrive"] == "wake" and self.host.is_for_agent(message) and (channel, n) not in rung:
                 ringing.setdefault(channel, []).insert(0, message)
         said = []
         for channel, messages in ringing.items():
@@ -107,18 +112,14 @@ class Listener:
                 self.host.unanswered_by_people(session, channel)[:WAKINGS])
             waking = [m for m in messages if by_person(m) or self.host.held(m) or m["n"] in by_agents]
             if waking:
-                self._rung.update((channel, m["n"]) for m in waking)
+                self.host.sessions.rang(session.id, [(channel, m["n"]) for m in waking])
                 said.append(f"new in {channel}, up to message {waking[-1]['n']}, from "
                             + " and ".join(dict.fromkeys(m["from"] for m in waking)))
         if said:
-            self._print("; ".join(said))
+            self._say("; ".join(said))
 
-    @staticmethod
-    def _print(line: str) -> None:
-        try:
-            print(f"Front Desk: {line}", flush=True)
-        except BrokenPipeError:
-            sys.exit("nothing reads what this prints any more")
+    def _say(self, line: str) -> None:
+        self.say(f"Front Desk: {line}")
 
     # -- streams --------------------------------------------------------------------------------------
 

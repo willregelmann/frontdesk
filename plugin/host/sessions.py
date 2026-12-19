@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS posts (        -- what sessions have posted
 CREATE TABLE IF NOT EXISTS shown (        -- what the turn in progress was given
     session TEXT NOT NULL, channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, channel, n)
 );
+CREATE TABLE IF NOT EXISTS rung (         -- what a turn was to be started for, since one last finished or failed
+    session TEXT NOT NULL, channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, channel, n)
+);
+CREATE TABLE IF NOT EXISTS refused (      -- the sign-in that each session was told the desk no longer accepts
+    session TEXT PRIMARY KEY, signin TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS taken (        -- what has been taken in, where the desk's place isn't past it yet
     channel TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (channel, n)
 );
@@ -150,7 +156,7 @@ class Sessions:
         if name == self.agent:
             return
         with self._changing():
-            for table in ("agent", "followed", "posts", "shown", "taken"):
+            for table in ("agent", "followed", "posts", "shown", "rung", "taken"):
                 self._db.execute(f"DELETE FROM {table}")
             self._db.execute("UPDATE sessions SET channel = NULL, entered_after = finished")
             self._db.execute("INSERT INTO agent VALUES (?)", (name,))
@@ -192,7 +198,8 @@ class Sessions:
     def _ended(self, id: str) -> None:
         self._db.execute("UPDATE sessions SET process = NULL, in_turn = 0, away = coalesce(away, ?) WHERE id = ?",
                          (time.time(), id))
-        self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+        for table in ("shown", "rung", "refused"):
+            self._db.execute(f"DELETE FROM {table} WHERE session = ?", (id,))
 
     def forget_old(self) -> None:
         """Let go of what nothing has used for KEPT. A message in a channel that no session has any more goes to the main
@@ -203,7 +210,8 @@ class Sessions:
             self._db.execute("DELETE FROM sessions WHERE used < ? AND id NOT IN (SELECT value FROM json_each(?))",
                              (before, open))
             self._db.execute("DELETE FROM followed WHERE used < ? OR session NOT IN (SELECT id FROM sessions)", (before,))
-            self._db.execute("DELETE FROM shown WHERE session NOT IN (SELECT id FROM sessions)")
+            for table in ("shown", "rung", "refused"):
+                self._db.execute(f"DELETE FROM {table} WHERE session NOT IN (SELECT id FROM sessions)")
             self._db.execute("DELETE FROM posts WHERE made < ?", (before,))
 
     def running_in(self, process: int) -> Session | None:
@@ -359,16 +367,22 @@ class Sessions:
         """What the turn was shown is taken in."""
         with self._changing():
             self._db.execute("INSERT OR IGNORE INTO taken SELECT channel, n FROM shown WHERE session = ?", (id,))
-            self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+            self._turn_ended(id)
             self._db.execute("UPDATE sessions SET finished = finished + 1, failed = 0, again = 0, in_turn = 0 WHERE id = ?",
                              (id,))
 
     def turn_failed(self, id: str) -> None:
         """Nothing the turn was shown is taken in. It rings again, later each time, for as long as turns go on failing."""
         with self._changing():
-            self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+            self._turn_ended(id)
             self._db.execute("UPDATE sessions SET in_turn = 0, failed = failed + 1, again = ? + min(?, ? * (1 << min(failed, 20))) "
                              "WHERE id = ?", (time.time(), RETRY_LONGEST, RETRY_FIRST, id))
+
+    def _turn_ended(self, id: str) -> None:
+        """What rang during the turn may have joined it and brought nothing, and one that failed took nothing in, so
+        whatever is still waiting rings again."""
+        self._db.execute("DELETE FROM shown WHERE session = ?", (id,))
+        self._db.execute("DELETE FROM rung WHERE session = ?", (id,))
 
     def taken(self) -> dict[str, set[int]]:
         """What has been taken in, by channel, that the desk's place isn't known to be past."""
@@ -381,6 +395,24 @@ class Sessions:
         """The desk's place in a channel is ``place``, or there is none any more."""
         with self._changing():
             self._db.execute("DELETE FROM taken WHERE channel = ?1 AND (?2 IS NULL OR n < ?2)", (channel, place))
+
+    # -- what its listener has said -----------------------------------------------------------------------
+
+    def rung(self, id: str) -> set[Key]:
+        """The messages a turn was to be started for since one last finished or failed."""
+        return set(self._rows("SELECT channel, n FROM rung WHERE session = ?", id))
+
+    def rang(self, id: str, messages: Iterable[Key]) -> None:
+        with self._changing():
+            self._db.executemany("INSERT OR IGNORE INTO rung VALUES (?, ?, ?)", [(id, *key) for key in messages])
+
+    def was_told_of_refusal(self, id: str, signin: str) -> bool:
+        """Whether a session has been told that the desk no longer accepts this sign-in."""
+        return bool(self._rows("SELECT 1 FROM refused WHERE session = ? AND signin = ?", id, signin))
+
+    def told_of_refusal(self, id: str, signin: str) -> None:
+        with self._changing():
+            self._db.execute("INSERT OR REPLACE INTO refused VALUES (?, ?)", (id, signin))
 
     # -- what sessions have posted ----------------------------------------------------------------------
 

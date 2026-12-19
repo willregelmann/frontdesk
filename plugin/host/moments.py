@@ -23,7 +23,7 @@ MOST_SHOWN = 6_000             # characters of messages: Claude Code takes at mo
 LONGEST_SHOWN = 4_000          # characters of one message
 RECENT = 3 * 24 * 3600         # seconds
 RECENT_ENTRIES, ENTRY_SHOWN = 5, 300
-STARTING = 20                  # seconds a session's listener has to start in. The first turn can begin before it has
+STARTING = 20                  # seconds before a session is told that nothing listens for it: most `claude -p` runs are over
 
 Give = Callable[[dict[str, Any]], None]
 
@@ -79,10 +79,10 @@ def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:
         if session.channel is None:
             parts.append(_introduction(host, session, moment["cwd"]))
             session = host.sessions.session(session.id)
-        if time.time() - session.began > STARTING and not host.sessions.is_listening(_process()):
-            parts.append("Front Desk: nothing is listening for messages to this session, so none can start a turn in it. "
-                         "What comes for it waits for its next turn, or goes to another session once this one has been idle "
-                         "for a while. Restarting the session brings the listener back. So does "
+        if runs_one_prompt() and time.time() - session.began > STARTING and not host.sessions.is_listening(_process()):
+            parts.append("Front Desk: nothing listens for messages to a session run with `claude -p`, so none can start a "
+                         "turn in this one. What comes for it waits for its next turn, or goes to another session once this "
+                         "one has been idle for a while. What would listen is "
                          f"the Monitor tool, for as long as it may run, with the command: exec {host.put_command()} listen")
         if session.unentered:
             parts.append(f"Journal: turns finished since this session's last entry in {session.channel}: "
@@ -125,6 +125,11 @@ def _context(moment: dict[str, Any], text: str) -> dict[str, Any]:
 def _process() -> int:
     """The Claude Code process this is a moment in."""
     return int(os.environ["CLAUDE_PID"])
+
+
+def runs_one_prompt() -> bool:
+    """Whether this is `claude -p`, which ends when its prompt is answered, and never would with a hook still waiting."""
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
 
 
 def _running(host: Host, moment: dict[str, Any]) -> Session:

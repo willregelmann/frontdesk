@@ -61,7 +61,8 @@ inherit the variable, and aren't the main one because their ids differ. The name
 down, for up to an hour. After that, or when none has been named, it is the session that has been open
 longest.
 
-A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
+Messages wake a session in a terminal from its start, and one in an app that runs Claude Code, such as Orca, from its
+first turn. A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
 Messages for it wait for it until a few minutes after its turn has finished.
 
 ## Try it in the MCP Inspector

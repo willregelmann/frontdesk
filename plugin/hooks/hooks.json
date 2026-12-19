@@ -26,6 +26,16 @@
               "hook"
             ],
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/launch",
+            "args": [
+              "${CLAUDE_PLUGIN_DATA}",
+              "wake"
+            ],
+            "asyncRewake": true,
+            "timeout": 1814400
           }
         ]
       }

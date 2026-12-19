@@ -333,6 +333,16 @@ async def test_a_sign_in_that_has_run_out_says_so(desk, db):
     assert page.status_code == 400 and "location" not in page.headers
 
 
+async def test_every_image_a_page_names_is_served_to_someone_not_signed_in(desk):
+    page = await desk.approval_page("will", 1)
+    named = re.findall(r'(?:href|src|srcset)="(/[^"]+\.(?:svg|png|ico))"', page.text)
+
+    assert len(named) == 5
+    for path in named:
+        image = await desk.http.get(path)
+        assert image.status_code == 200 and image.headers["content-type"].startswith("image/"), path
+
+
 async def test_someone_elses_agent_cant_be_chosen(desk, db):
     await desk.access("will", 1, act_as="new", new_name="kestrel")
     kestrel = await Identity.named(db, "will/kestrel")

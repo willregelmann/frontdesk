@@ -1,0 +1,25 @@
+{
+  "name": "Front Desk",
+  "short_name": "Front Desk",
+  "theme_color": "#12463B",
+  "background_color": "#FFFFFF",
+  "display": "browser",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

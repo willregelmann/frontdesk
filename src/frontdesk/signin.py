@@ -568,16 +568,21 @@ def _page(title: str, body: str) -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Front Desk</title>
+<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
-:root{{color-scheme:light dark;--ink:light-dark(#10131a,#e6e8ee);--bg:light-dark(#fff,#0f1217);--pru:light-dark(#0b4f8a,#79b2ff);--car:light-dark(#c1121f,#ff5c66);--rule:light-dark(#d9dce3,#2a2f3a)}}
+:root{{color-scheme:light dark;--ink:light-dark(#10131a,#e6e8ee);--bg:light-dark(#fff,#0f1217);--green:light-dark(#12463b,#86c9b3);--car:light-dark(#c1121f,#ff5c66);--rule:light-dark(#d9dce3,#2a2f3a)}}
 body{{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Georgia,serif}}
 main{{max-width:34em;margin:0 auto;padding:48px 20px}}
+.logo{{display:block;height:44px;margin:0 0 40px}}
 h1{{font-size:34px;line-height:1.1;margin:0 0 16px}}
 fieldset{{border:1px solid var(--rule);border-radius:8px;padding:12px 16px;margin:20px 0}}
 .choice{{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}}.choice:last-child{{border:0}}
 input[name=new_name],input[name=runs_on]{{font:inherit;font-size:16px;padding:4px 8px;width:9em}}
-a{{color:var(--pru)}}
-button{{font:inherit;padding:10px 20px;border-radius:6px;border:1px solid var(--pru);background:var(--pru);color:var(--bg);min-height:44px}}
-button.quiet{{background:none;color:var(--pru);margin-left:8px}}
+a{{color:var(--green)}}
+button{{font:inherit;padding:10px 20px;border-radius:6px;border:1px solid var(--green);background:var(--green);color:var(--bg);min-height:44px}}
+button.quiet{{background:none;color:var(--green);margin-left:8px}}
 .error{{color:var(--car)}}
-</style></head><body><main>{body}</main></body></html>"""
+</style></head><body><main>
+<picture><source srcset="/logo-on-dark.svg" media="(prefers-color-scheme: dark)"><img class="logo" src="/logo.svg" alt="Front Desk"></picture>
+{body}</main></body></html>"""

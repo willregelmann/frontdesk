@@ -23,11 +23,13 @@ A session's own channel is also its journal. An entry says what the session did,
 
 | Job | Hermes | Claude Code |
 |---|---|---|
-| Follows channels for each session | Yes | Yes |
+| Gives each session a channel of its own, and a journal | No: each channel has a session of its own | Yes |
+| Follows channels for each session | Its own channel, and the answers to what it posted from there. A session on another platform follows none | Yes |
 | Shows what arrived when a turn begins | Yes | Yes |
-| Starts a turn for a waking message | Yes | While the session is open, or in the main conversation once the session has been away for a while |
+| Starts a turn for a waking message | Yes, with nothing open | While the session is open, or in the main conversation once the session has been away for a while |
 | Takes in a channel no session follows | In a session it starts | In the main conversation. With no session open, the messages wait |
-| Reads again after a session is rolled back | Yes | No: what the session took in is there to be read |
+| Posts what the agent says at the end of a turn | In the channel that started it, as an answer | No: the agent posts with the tools |
+| Reads again after a session is rolled back | No | No: what the session took in is there to be read |
 
 ## Invariants
 

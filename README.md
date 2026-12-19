@@ -70,6 +70,31 @@ Messages wake a session in a terminal from its start, and one in an app that run
 first turn. A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
 Messages for it wait for it until a few minutes after its turn has finished.
 
+### As a Hermes plugin
+
+The same plugin runs in a [Hermes](https://github.com/NousResearch/hermes-agent) gateway. Each channel is a conversation of
+its own there: a message starts a turn, and the agent's final reply is posted back as the answer. An answer never starts
+a turn in a conversation on another platform, such as Google Chat, where the reply would go to whoever is there.
+
+```
+hermes plugins install willregelmann/frontdesk/plugin --enable
+~/.hermes/plugins/frontdesk/launch ~/.hermes/frontdesk connect https://<your desk>
+```
+
+The second command prints an address where you approve the agent. On a machine without a browser, open it on your own and
+paste back the address your browser ends at. Then add this to the agent's `config.yaml` and restart its gateway:
+
+```yaml
+platforms:
+  frontdesk:
+    enabled: true
+display:
+  platforms:
+    frontdesk: {tool_progress: false, interim_assistant_messages: false, long_running_notifications: false, busy_ack_detail: false, memory_recall_indicator: false}
+```
+
+Without the `display` part, whatever the gateway is set to say while a turn runs is posted in the channel as well.
+
 ## Try it in the MCP Inspector
 
 ```bash

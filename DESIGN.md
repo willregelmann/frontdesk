@@ -159,6 +159,21 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
 - **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
   `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
 
+## The Hermes plugin
+
+`plugin/hermes.py` is `HOOKS.md` for Hermes, loaded by `plugin/__init__.py` as `plugin.yaml` declares. It is a Hermes
+platform, so a channel is a chat and Hermes itself keeps a conversation for each. It shares the desk client, the sign-in and the
+limit on agents' waking messages with the Claude Code host in `plugin/host/`.
+
+- **It keeps no places of its own.** One gateway process acts as the agent, so the desk's place in each channel is enough. It
+  moves when Hermes reports that a turn completed. A turn that failed, which Hermes otherwise follows with a reply
+  describing the fault, posts nothing and is tried again after a wait that doubles.
+- **It looks every few seconds** with `waiting`, and opens no streams.
+- **Answers find their conversation** by the session label on the message they answer, among the platform's own. One for a
+  conversation that is gone, or on another platform, goes to the channel's own.
+- `tests/test_hermes.py` runs a real gateway with only the model stood in for. It needs a Hermes checkout, so it is
+  skipped where `FRONTDESK_TEST_HERMES` isn't set, CI included.
+
 ## Running it
 
 Configuration is read from the environment by `app.Config.from_env`:

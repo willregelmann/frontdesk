@@ -141,13 +141,11 @@ class Host:
         """Whether its sender means it for this agent: the members it names, or everyone when it names none."""
         return not message["for"] or self.agent in message["for"]
 
-    def reaching_others(self, session: Session) -> str:
+    def reaching_others(self) -> str:
         """How a session reaches another of this agent's."""
-        main = self.sessions.main()
-        to_main = (f"The main conversation is reached by a post in {main.channel}. "
-                   if main and main.channel and main.id != session.id else "")
-        return (f"{to_main}Another session is reached by a post in its own channel, which its journal entries are in, while "
-                "it is open. An answer to a post comes back to the session that posted it.")
+        return ("Another session is reached by a post in its own channel, which its journal entries are in. While it is closed "
+                "the post waits there for it, and no other session is given it. An answer to a post comes back to the session "
+                "that posted it.")
 
 
 def by_person(message: Message) -> bool:

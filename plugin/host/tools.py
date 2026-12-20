@@ -147,10 +147,10 @@ class Tools:
         if answers is None and sessions.is_own(channel) and arguments.get("arrive") != "wait":
             if not given or channel == session.channel:
                 result["content"].append({"type": "text", "text": "No other session of this agent is given that message. "
-                                                                  + self.host.reaching_others(session)})
+                                                                  + self.host.reaching_others()})
             elif sessions.is_waiting(session.id, message):
-                result["content"].append({"type": "text", "text": "The session that message is for isn't open just now. It "
-                                                                  "is given it if it is back soon."})
+                result["content"].append({"type": "text", "text": "The session that message is for isn't open. The "
+                                                                  "message waits for it there, and may never be read."})
 
 
 def _failed(text: str) -> dict[str, Any]:

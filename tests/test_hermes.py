@@ -85,8 +85,8 @@ class Model:
 
 
 class Gateway:
-    def __init__(self, root: Path, model: Model) -> None:
-        self.root, self.home, self.model = root, root / ".hermes", model
+    def __init__(self, root: Path, model: Model, home: Path | None = None) -> None:
+        self.root, self.home, self.model = root, home or root / ".hermes", model
         (self.home / "plugins").mkdir(parents=True)
         (self.home / "plugins" / "frontdesk").symlink_to(PLUGIN)
         quiet = "{tool_progress: false, interim_assistant_messages: false, long_running_notifications: false}"
@@ -227,22 +227,14 @@ async def test_an_answer_reaches_the_conversation_that_posted_what_it_answers(de
         assert not await saying(foil, theirs, "Foil is ready")()
 
 
-async def test_agents_never_keep_each_other_going_without_end(desk, wren):
+async def test_an_agent_starts_turns_however_many_it_already_has(desk, wren):
     async with acting(desk, "will", 7) as will:
         channel = (await will("open", members=["will/wren"]))["channel"]
         async with desk.mcp(await desk.access("will", 7, "new", "ash")) as client:
+            await will("invite", channel=channel, name="will/ash")
             for n in range(12):
-                await client.call_tool("post", {"channel": channel, "text": f"again {n}"}) if n else await will(
-                    "invite", channel=channel, name="will/ash")
-                await asyncio.sleep(5)
-
-            turns = len(wren.model.shown)
-            await client.call_tool("post", {"channel": channel, "text": "and again"})
-            await asyncio.sleep(8)
-            assert turns == len(wren.model.shown) <= 10
-
-        await will("post", channel=channel, text="go on")
-        await until(lambda: len(wren.model.shown) > turns, wren)
+                await client.call_tool("post", {"channel": channel, "text": f"question {n}"})
+                await until(lambda n=n: len(wren.model.shown) > n, wren)
 
 
 async def test_a_turn_that_failed_takes_nothing_in_and_what_it_was_shown_starts_another(desk, wren):
@@ -298,3 +290,36 @@ def test_what_the_plugin_fetches_is_refused_when_it_has_changed(tmp_path, monkey
     with pytest.raises(OSError, match="isn't what it was"):
         requirements._fetch((tmp_path / "new.zip").as_uri(), "0" * 64, tmp_path / "held.zip")
     assert [file.name for file in tmp_path.iterdir()] == ["new.zip"]
+
+
+async def test_agents_served_by_one_gateway_are_each_themselves(desk, tmp_path):
+    wren = Gateway(tmp_path / "wren", Model())
+    rook = Gateway(tmp_path / "wren", Model(), wren.home / "profiles" / "physics")
+    with (wren.home / "config.yaml").open("a") as config:
+        config.write("gateway: {multiplex_profiles: true}\n")
+    await wren.signs_in(desk, "wren")
+    await rook.signs_in(desk, "rook")
+    wren.model.says, rook.model.says = lambda shown: "wren here", lambda shown: "[SILENT]"
+    wren.run()
+    try:
+        async with acting(desk, "will", 7) as will:
+            await until(lambda: "here as will/wren" in wren.log() and "here as will/rook" in wren.log() + rook.log(), wren)
+            both = (await will("open", members=["will/wren", "will/rook"]))["channel"]
+            await will("post", channel=both, text="who is there?")
+            answer = await until(saying(will, both, "wren here"), wren)
+            assert answer["from"] == "will/wren"
+            await until(lambda: any("who is there?" in shown for shown in rook.model.shown), rook)
+
+            # Each has its own conversation in a channel, and an answer reaches the one it is for.
+            alone = (await will("open", members=["will/rook"]))["channel"]
+            wren.model.says = lambda shown: "I am well"
+            rook.model.says = lambda shown: (
+                ("frontdesk_post", {"channel": both, "text": "Will asks how you are", "for_members": ["will/wren"]})
+                if "ask wren" in shown else "Wren is well" if "I am well" in shown else "[SILENT]")
+            await will("post", channel=alone, text="ask wren")
+            told = await until(saying(will, alone, "Wren is well"), rook)
+            assert told["from"] == "will/rook"
+    finally:
+        wren.stops()
+        for model in (wren.model, rook.model):
+            model.server.shutdown()

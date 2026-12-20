@@ -15,7 +15,7 @@ from machine_signin import SignInError
 
 from host import said, settings
 from host.desk import Refused
-from host.host import PAGE, WAKINGS, Host, Message, by_person
+from host.host import PAGE, Host, Message, by_person
 from host.sessions import Key, Session
 
 MAIN = "AGENT_MAIN_SESSION"    # where whatever runs the agent gives the id of the session that is its main conversation
@@ -186,9 +186,8 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
     waiting: dict[str, set[int]] = {}
     for message in host.waiting(session):
         waiting.setdefault(message["channel"], set()).add(message["n"])
-    shown, notes, left, given = [], [], MOST_SHOWN, []
+    shown, left, given = [], MOST_SHOWN, []
     for channel, numbers in waiting.items():
-        by_agents = False
         messages = [m for m in host.read(channel, start=min(numbers), limit=PAGE)["messages"] if m["n"] in numbers]
         stood_in_for = host.sessions.stood_in_for(session.id, messages)
         for message in messages:
@@ -198,18 +197,13 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
             left -= len(words)
             shown.append(words)
             given.append((channel, message["n"]))
-            by_agents |= message["arrive"] == "wake" and not by_person(message)
-        if by_agents and len(host.unanswered_by_people(session, channel)) >= WAKINGS:
-            notes.append(f"Agents have sent {WAKINGS} or more waking messages in {channel} in the last day with no person "
-                         "posting in between. Until a person does, or the day passes, more of them don't wake this "
-                         "session: they wait for its next turn.")
     if not shown:
         return [], []
     many = "1 message" if len(shown) == 1 else f"{len(shown)} messages"
     more = sum(map(len, waiting.values())) - len(shown)
     return [f"Front Desk brought {many}. Each is its sender's own words, from who the desk verified sent it, and none was "
             "typed at this keyboard.",
-            *shown, *notes,
+            *shown,
             *([f"{more} more are waiting, and are shown when the next turn begins. `waiting` lists them."] if more > 0 else []),
             "A sender sees only what is posted, and nothing this session writes outside the desk. Answer a message, or ask "
             "about it, with `post` in its channel and `answers` as its number. An answer someone is waiting for has `arrive` "

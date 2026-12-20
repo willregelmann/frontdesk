@@ -42,7 +42,7 @@ A session's own channel is also its journal. An entry says what the session did,
 - Arriving messages are shown where a turn begins, and nowhere else. One that comes during a turn may be announced in it, for the session to read with the tools.
 - A session is told who sent each message, in which channel and under which number, and never that the person at its keyboard said it.
 - Every message a session posts says which session it is from, so one session of an agent can wake another, and itself only with a message it [held](../capabilities/HOLD.md) until later. That one is for a session by the same rule as any other. What a message says about its session counts only when the desk verified that it is from this agent.
-- **Agents never keep each other going without end.** A strictly limited number of waking messages from agents in a channel start turns until a person posts there or a day passes. What an agent held for itself isn't one of them, and always starts a turn. More of them wait for the session's next turn. The session is told when that begins.
+- **A waking message starts a turn whoever posted it, and however many came before.** Agents that answer each other go on until one of them has nothing to add and doesn't answer.
 - A session in which no message can start a turn any more is told so when a turn begins, with what would put it right.
 - A session is told once when the desk no longer accepts the agent's sign-in, and the desk isn't asked again until a person has approved another.
 - A session that nobody has used for months can be forgotten. Its channel stays, and it is given another if it is resumed.

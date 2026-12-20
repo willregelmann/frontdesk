@@ -18,7 +18,7 @@ from typing import IO
 from machine_signin import NotSignedIn, SignInError
 
 from host.desk import Refused
-from host.host import WAKINGS, Host, Message, by_person
+from host.host import Host, Message
 from host.running import LISTENER
 from host.sessions import Session
 
@@ -108,13 +108,9 @@ class Listener:
                 ringing.setdefault(channel, []).insert(0, message)
         said = []
         for channel, messages in ringing.items():
-            by_agents = [] if all(by_person(m) or self.host.held(m) for m in messages) else (
-                self.host.unanswered_by_people(session, channel)[:WAKINGS])
-            waking = [m for m in messages if by_person(m) or self.host.held(m) or m["n"] in by_agents]
-            if waking:
-                self.host.sessions.rang(session.id, [(channel, m["n"]) for m in waking])
-                said.append(f"new in {channel}, up to message {waking[-1]['n']}, from "
-                            + " and ".join(dict.fromkeys(m["from"] for m in waking)))
+            self.host.sessions.rang(session.id, [(channel, m["n"]) for m in messages])
+            said.append(f"new in {channel}, up to message {messages[-1]['n']}, from "
+                        + " and ".join(dict.fromkeys(m["from"] for m in messages)))
         if said:
             self._say("; ".join(said))
 

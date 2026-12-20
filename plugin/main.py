@@ -4,6 +4,7 @@
     DATA tools              the desk's tools, as an MCP server on stdin and stdout
     DATA listen             a line for each time messages should start a turn in the session that started this
     DATA wake               the same as a hook in the background, which ends with the first line
+    DATA attend             a session in the background for each chat this agent is in, for as long as this runs
     DATA connect [ADDRESS]  sign this agent in to a desk, once a person approves it
     DATA disconnect         withdraw that approval
     DATA journal            what this agent's sessions have said they did
@@ -25,6 +26,11 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     for name in ("hook", "tools", "listen", "wake"):
         commands.add_parser(name)
+    attend = commands.add_parser("attend", help="keep a session in the background for each chat this agent is in, such as "
+                                                "one in Google Chat")
+    attend.add_argument("--in", dest="directory", type=Path, default=Path.home(), metavar="DIRECTORY",
+                        help="where the sessions work (default: your home directory)")
+    attend.add_argument("claude", nargs="*", metavar="-- OPTION", help="options for `claude` as it starts each session")
     connect = commands.add_parser("connect", help="sign this agent in, once a person approves it in a browser")
     connect.add_argument("address", nargs="?", help="where the desk is, such as https://desk.example.com (default: the "
                                                     "desk in the plugin's settings, else the one it was signed in to)")

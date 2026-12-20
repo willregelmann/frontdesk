@@ -92,14 +92,14 @@ async def desk(pool):
 
 
 @asynccontextmanager
-async def running(pool, way_in: WayIn):
+async def running(pool, way_in: WayIn, **connected):
     """The whole server, listening on a local port, with a browser-like HTTP client. A real socket rather than an
     in-process transport, because event streams have to arrive while the request is still open."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    server = listen(create_app(pool, base, way_in, "test-secret"), "127.0.0.1", port)
+    server = listen(create_app(pool, base, way_in, "test-secret", **connected), "127.0.0.1", port)
     serving = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.01)

@@ -32,7 +32,7 @@ class Standing(StrEnum):
 
 # Every channel, as $1 stands to it.
 _SEEN = """
-    SELECT c.id, c.description, c.listed, c.closed_at IS NOT NULL AS closed, c.last_seq + 1 AS "end", me.place,
+    SELECT c.id, c.description, c.listed, c.carried_by, c.closed_at IS NOT NULL AS closed, c.last_seq + 1 AS "end", me.place,
            CASE WHEN me.owner THEN 'owner' WHEN me.identity IS NOT NULL THEN 'member'
                 WHEN cardinality(answered_for.names) > 0 THEN 'reader' ELSE 'outsider' END AS standing,
            CASE WHEN me.identity IS NULL THEN answered_for.names ELSE '{}' END AS reading_for
@@ -50,6 +50,7 @@ class Channel:
     id: str
     description: str
     listed: bool
+    carried_by: str | None    # the connector that carries it to and from a chat elsewhere
     closed: bool
     end: int                  # the place just past the last message
     standing: Standing
@@ -63,15 +64,15 @@ class Channel:
 
     @classmethod
     async def open(cls, db: asyncpg.Connection, by: Identity, others: list[Identity], description: str = "",
-                   listed: bool = False) -> Channel:
+                   listed: bool = False, carried_by: str | None = None) -> Channel:
         """Open a channel. Its owners are whoever opened it and everyone they named."""
         if not storable(description):
             raise Refused("a channel's description can't contain NUL or half of a surrogate pair")
         everyone = {identity.id: identity for identity in [by, *others]}
         id = "ch_" + secrets.token_hex(6)
         async with Identity.staying(db, everyone.values()):
-            await db.execute("INSERT INTO channels (id, description, listed, opened_by) VALUES ($1, $2, $3, $4)",
-                             id, description, listed, by.id)
+            await db.execute("INSERT INTO channels (id, description, listed, opened_by, carried_by) "
+                             "VALUES ($1, $2, $3, $4, $5)", id, description, listed, by.id, carried_by)
             await db.executemany("INSERT INTO members (channel, identity, owner) VALUES ($1, $2, true)",
                                  [(id, member) for member in everyone])
         return await cls.seen_by(db, by, id)

@@ -27,6 +27,7 @@ class ChannelFound:
     id: str
     description: str
     listed: bool
+    carried_by: str | None      # the connector that carries it to and from a chat elsewhere
     closed: bool
     owners: list[str]
     members: list[str]

@@ -13,6 +13,7 @@ from machine_signin import SignInError
 
 from host import moments, settings
 from host import tools as tools_
+from host.attend import Attendant
 from host.desk import Refused
 from host.host import Host
 from host.listen import Listener
@@ -46,6 +47,10 @@ def listen(asked: Namespace) -> None:
             sys.exit("nothing reads what this prints any more")
 
     Listener(Host(asked.data), int(os.environ["CLAUDE_PID"]), say).run()
+
+
+def attend(asked: Namespace) -> None:
+    Attendant(Host(asked.data), asked.directory, asked.claude).run()
 
 
 def connect(asked: Namespace) -> str | None:

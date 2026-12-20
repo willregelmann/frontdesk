@@ -21,11 +21,16 @@ import pytest
 from conftest import browser
 from network import Network
 
+from frontdesk.channel import Channel
+from frontdesk.identity import Identity
+
 PLUGIN = Path(__file__).parent.parent / "plugin"
 STAND_IN = Path(__file__).parent / "claude_code.py"
+BACKGROUND = Path(__file__).parent / "claude_background.py"
 CLOCK = Path(__file__).parent / "clock"
 SOON = 15        # seconds for something that should happen
 NOT_SOON = 3     # seconds to be sure that something didn't
+LOOKED = 20      # longer than a listener goes without looking
 STARTED = 21     # longer than a listener has to start in
 GONE = 121       # longer than a session can be away for and keep what is for it
 LONG_GONE = 24 * 3600
@@ -41,7 +46,7 @@ class Open:
     def __init__(self, process: asyncio.subprocess.Process, session: str) -> None:
         self.process, self.session = process, session
         self.answers, self.lines = asyncio.Queue(), asyncio.Queue()
-        self._hearing = asyncio.create_task(self._hear())
+        self._hearing = asyncio.create_task(self._hear()) if process.stdout else None
 
     async def _hear(self) -> None:
         async for line in self.process.stdout:
@@ -136,6 +141,34 @@ class Agent:
         ahead = self._clock.with_suffix(".new")
         ahead.write_text(str(float(self._clock.read_text()) + seconds))
         ahead.replace(self._clock)
+
+    async def attends(self) -> None:
+        """Start what attends to this agent's chats, with a `claude` that only notes what it is asked."""
+        command = self._config / "claude"
+        command.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{BACKGROUND}" "$@"\n')
+        command.chmod(0o755)
+        self._background.write_text("[]")
+        process = await asyncio.create_subprocess_exec(
+            PLUGIN / "launch", self.data, "attend", "--in", self._config, "--", "--model", "haiku", start_new_session=True,
+            env={**self._environment, "PATH": f"{self._config}:{os.environ['PATH']}", "TEST_SESSIONS": str(self._background)})
+        self.attending = process
+        self.opened.append(Open(process, ""))
+
+    @property
+    def _background(self) -> Path:
+        return self._config / "background.json"
+
+    def background_breaks(self) -> None:
+        self._background.with_suffix(".broken").touch()
+
+    async def asked_for(self, count: int) -> dict:
+        """The ``count``th session in the background that was asked for, once it has been and there are no more."""
+        for _ in range(SOON * 10):
+            if len(asked := json.loads(self._background.read_text())) >= count:
+                break
+            await asyncio.sleep(0.1)
+        assert len(asked) == count, asked
+        return asked[-1]
 
     @property
     def _environment(self) -> dict[str, str]:
@@ -1109,3 +1142,151 @@ async def test_a_held_message_for_someone_else_doesnt_wake_its_sender_or_hold_up
         await session.woken()
         assert "morning" in await session.turn()
         assert (await will("what_became", attempt=posted["attempt"]))["taken_in_by"] == ["will/ash"]
+
+
+# -- chats ----------------------------------------------------------------------------------------------
+
+
+async def a_chat(pool) -> str:
+    """A channel that a connector carries from a chat between will and ash."""
+    async with pool.acquire() as db:
+        will, ash = await Identity.resolve(db, ["will", "will/ash"])
+        return (await Channel.open(db, will, [ash], "will and will/ash in Google Chat", carried_by="google-chat")).id
+
+
+async def its_session(ash: Agent, chat: str) -> Open:
+    """The session started for a chat, once it has it."""
+    asked = await ash.asked_for(1)
+    assert chat in asked["asked"][-1] and asked["asked"][-4:-2] == ["--model", "haiku"]
+    session, _told = await ash.opens(asked["sessionId"])
+    return session
+
+
+async def test_a_session_is_started_for_a_chat_and_no_other_is_given_what_is_said_there(desk, pool, agent):
+    ash = await agent("ash")
+    longest, _told = await ash.opens(str(uuid.uuid4()))
+    await ash.attends()
+    await asyncio.sleep(NOT_SOON)
+
+    chat = await a_chat(pool)
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="hello")
+        session = await its_session(ash, chat)
+
+        assert chat in await session.woken()
+        assert "hello" in await session.turn()
+        assert await longest.woken(NOT_SOON) is None
+
+
+async def test_what_is_said_in_a_chat_waits_for_the_session_being_started_for_it(desk, pool, agent):
+    ash = await agent("ash")
+    longest, _told = await ash.opens(str(uuid.uuid4()))
+    await ash.attends()
+    ash.background_breaks()
+    await asyncio.sleep(NOT_SOON)
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=await a_chat(pool), text="hello")
+
+    assert await longest.woken(LOOKED) is None
+
+
+async def test_a_chat_keeps_its_session_whoever_posts_there(desk, pool, agent):
+    ash = await agent("ash")
+    other, _told = await ash.opens()
+    await ash.attends()
+    chat = await a_chat(pool)
+    session = await its_session(ash, chat)
+    await asyncio.sleep(NOT_SOON)
+
+    await other.call("post", channel=chat, text="from elsewhere", arrive="wait")
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="whose is this?")
+
+    assert chat in await session.woken()
+    assert "whose is this?" in await session.turn()
+    assert await other.woken(NOT_SOON) is None
+
+
+async def test_a_chats_session_that_isnt_running_is_brought_back_by_a_message_however_long_it_was_away(desk, pool, agent):
+    ash = await agent("ash")
+    longest, _told = await ash.opens(str(uuid.uuid4()))
+    await ash.attends()
+    chat = await a_chat(pool)
+    session = await its_session(ash, chat)
+    await session.turn()
+    await session.ends()
+    await ash.later(GONE * 100)
+    await ash.asked_for(1)    # nothing brings it back until there is something for it
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="still there?")
+    asked = await ash.asked_for(2)
+
+    assert (asked["sessionId"], asked["asked"][:3]) == (session.session, ["--bg", "--resume", session.session])
+    assert await longest.woken(NOT_SOON) is None
+    back, _told = await ash.opens(session.session)
+    assert "still there?" in await back.turn()
+    await asyncio.sleep(NOT_SOON * 2)
+    await ash.asked_for(2)
+
+    await back.ends()    # one that has only just come back can be stopped as well
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="and now?")
+    await ash.asked_for(3)
+
+
+async def test_a_chat_goes_with_its_session_when_that_is_cleared(desk, pool, agent):
+    ash = await agent("ash")
+    await ash.attends()
+    chat = await a_chat(pool)
+    session = await its_session(ash, chat)
+    await session.turn()
+    await session.order(do="clear")
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="after")
+
+    assert chat in await session.woken()
+    assert "after" in await session.turn()
+    await ash.asked_for(1)
+
+
+async def test_a_session_that_cant_be_brought_back_is_replaced(desk, pool, agent):
+    ash = await agent("ash")
+    await ash.attends()
+    chat = await a_chat(pool)
+    session = await its_session(ash, chat)
+    await session.turn()
+    await session.ends()
+    await ash.later(GONE)
+    ash.background_breaks()
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="anyone?")
+    for _ in range(3):
+        await asyncio.sleep(6)
+        await ash.later(600)
+    ash._background.with_suffix(".broken").unlink()
+    await ash.later(600)
+
+    asked = await ash.asked_for(2)
+    assert "--resume" not in asked["asked"] and asked["sessionId"] != session.session
+
+
+async def test_what_is_said_in_a_chat_reaches_the_session_open_longest_while_nothing_attends_to_chats(desk, pool, agent):
+    ash = await agent("ash")
+    longest, _told = await ash.opens(str(uuid.uuid4()))
+    chat = await a_chat(pool)
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=chat, text="hello")
+
+    assert chat in await longest.woken()
+
+
+async def test_one_thing_attends_to_an_agents_chats(desk, agent):
+    ash = await agent("ash")
+    await ash.attends()
+    await asyncio.sleep(NOT_SOON)
+    await ash.attends()
+    assert await asyncio.wait_for(ash.attending.wait(), SOON) == 1

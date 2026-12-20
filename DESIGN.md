@@ -49,6 +49,26 @@ for clients that declare it on each request. There is one event, `channel.messag
 - Subscribing to a channel that doesn't exist and to an unlisted one the subscriber can't read get the same
   `NotFound`. A listed one they can't read is `Forbidden`, with what to do about it.
 
+## Google Chat
+
+`google_chat.py` is the connector in `CONNECTORS.md`. It is part of the desk and not of the plugin, because what a person
+writes there has to be posted as them, and only the desk may say that it was. An agent's sign-in can't.
+
+- **In.** Google calls `/connectors/google-chat/<person>/<agent>`, in the format of a Google Workspace add-on. The bearer
+  token is checked to be Google's, for that address, from the service account of that agent's app. The sender is then the Google
+  account the event names, matched to a person by `GOOGLE_CHAT_PEOPLE`: by its id, since an address can pass to someone
+  else. A message's name in Google Chat is the name of the attempt to post it, so one delivered twice is there once.
+- **Out.** A task in every replica watches the channels that are carried. `google_chat_spaces.next` is the next message to
+  look at, and its row is locked while one is sent. The message's id is Google's `requestId`, so one sent
+  again after a crash is shown once. `google_chat_messages` names each message that is in both places, so that nothing is sent back
+  to where it came from, and quoting one answers it.
+- **When Google says no.** One it will never take (400) is replaced by a line that says so. After anything else, that channel
+  waits, and nothing overtakes.
+- `channels.carried_by` is how everyone else knows: `find` shows it, and each message as well, because a host has to
+  know whose a message is before it has seen the channel.
+- What a person posts at the desk itself, in a channel carried from a chat, is sent by the agent's app under their name.
+- Group spaces are refused. Google gives an app there only the messages that mention it, so the channel would lack the rest.
+
 ## Sign-in
 
 ```mermaid
@@ -159,6 +179,12 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   first time for that desk, and only where a browser can be opened: `asked` in the data directory names the last desk
   asked that way. `/frontdesk:connect` is `desk connect --detach`, which asks whenever it is run. The sign-in client
   lets one process wait for an approval at a time, so sessions starting together open one page.
+- **Attending to chats** (`host/attend.py`). `desk attend` runs `claude --bg` for each channel that a connector carries, and
+  `attached` in `sessions.db` fixes the channel to that session. As tried with Claude Code 2.1.353: it picks the session's id itself,
+  so the channel is attached after the start, and until then its messages are for nobody; `--bg --resume` keeps the
+  id, and the options the session was started with; and resuming a session that is running makes a copy of it, so `claude agents --json`
+  is asked first. It holds a lock in `running/`, which is how the sessions know that messages may wait, and lets go of it
+  when no session has started for `LETS_GO`, an hour.
 - **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
   `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
 
@@ -188,6 +214,8 @@ Configuration is read from the environment by `app.Config.from_env`:
 | `PERSON` | The name of the one person of a desk that only this machine can reach. Set this or the GitHub variables, not both. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | A GitHub OAuth app whose callback URL is `BASE_URL/signin/github`. |
 | `GITHUB_ALLOWED_IDS` | The ids of the GitHub accounts that may sign in, separated by commas. `https://api.github.com/users/LOGIN` shows an account's id. |
+| `GOOGLE_CHAT_APPS` | Each agent's own Google Chat app, as JSON by the agent's whole name: its project's number and its service account's key. A secret. |
+| `GOOGLE_CHAT_PEOPLE` | Whose each Google account is, as JSON: `{"users/123": "will"}`. |
 | `SECRET_KEY` | Signs the approval form. Any long random string. |
 | `PORT` | Where to listen. Defaults to 8000. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to send traces over OTLP. Without it nothing is traced. The exporter also reads `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_HEADERS`, and the resource reads `OTEL_SERVICE_NAME`. Railway sets all four once tracing is on for the service. |

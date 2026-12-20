@@ -133,6 +133,8 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   been idle all that time isn't woken until its next turn.
 - **A message a session held for itself** is routed by the channel it is in, as anyone's would be: `posts` has no row for it, since
   it had no number when it was posted. `Host.held` tells one apart.
+- **A message a session posts to itself** is one of its own that `Sessions._routes` gives back to it. The desk lists what a
+  session posted as waiting only for the others, so `Host.waiting` asks as another and leaves the rest to the routes.
 - **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and its
   turn hasn't finished. `claude -p` has no listener. `desk listen` is the same one, for the Monitor tool to run there.
   Claude Code leaves a monitor running when it is killed, so the listener ends by itself once its parent is gone, and
@@ -147,7 +149,7 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
 - **Whose words.** A tool result lists the messages it carries in `_meta.said`, and a prompt marks them with
   `<said>` (`host/said.py`), so that a program keeping a record of the session can tell the agent's own words, the
   user's and everyone else's apart. Of a message too long to show whole, the start is in `<excerpt>` instead.
-- **Journal entries** are the posts a session makes in its own channel that answer nothing. `sessions.db` keeps them as
+- **Journal entries** are the waiting posts a session makes in its own channel that answer nothing. `sessions.db` keeps them as
   they are posted, so starting a session asks the desk for none, and nobody else's post can pass for one.
 - **Connecting.** The desk's address is the plugin's `desk` setting, read from `pluginConfigs` in the user settings
   before the `CLAUDE_PLUGIN_OPTION_DESK` Claude Code gives a hook, because a hook is given the settings its session

@@ -429,7 +429,7 @@ async def test_a_message_goes_to_the_session_that_last_posted_in_its_channel(des
     assert "the second one" not in await main.turn()
 
 
-async def test_one_session_can_wake_another_of_the_same_agent_and_never_itself(desk, agent):
+async def test_one_session_can_wake_another_of_the_same_agent(desk, agent):
     ash = await agent("ash")
     main, told = await ash.opens(main=True)
     side, _told = await ash.opens()
@@ -437,10 +437,47 @@ async def test_one_session_can_wake_another_of_the_same_agent_and_never_itself(d
     await side.call("post", channel=own_channel(told), text="the tests pass")
     line = await main.woken()
     shown = marks(await main.turn())
-    await main.call("post", channel=own_channel(told), text="thanks")
 
     assert line and [(by, words) for by, _id, words in shown] == [("self", "the tests pass")]
     assert await main.woken(NOT_SOON) is None and await side.woken(NOT_SOON) is None
+
+
+async def test_a_session_asks_itself_something_once_and_no_other_session_is_given_it(desk, agent):
+    ash = await agent("ash")
+    other, _told = await ash.opens(main=True)
+    session, told = await ash.opens()
+    channel = own_channel(told)
+
+    await session.turn_begins()
+    await session.call("post", channel=channel, text="why is it slow?")
+    await session.turn_finishes()
+    line = await session.woken()
+    shown = await session.turn()
+
+    assert channel in line and "from yourself" in shown
+    assert marks(shown) == [("self", f"{channel}/1", "why is it slow?")]
+    assert "why is it slow?" not in await session.turn()
+    assert await session.woken(NOT_SOON) is None and await other.woken(NOT_SOON) is None
+    assert "why is it slow?" not in await ash.run("journal")
+
+
+async def test_what_a_session_posts_for_others_or_for_its_journal_doesnt_come_back_to_it(desk, agent):
+    session, told = await (await agent("ash")).opens()
+    channel = own_channel(told)
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=channel, text="is it done?")
+        await session.woken()
+        await session.turn()
+        shared = (await will("open", members=["will/ash"]))["channel"]
+
+    await session.call("post", channel=channel, text="yes", answers=1)
+    await session.call("post", channel=channel, text="look at this", for_members=["will"])
+    await session.call("post", channel=channel, text="Fixed the lock.", arrive="wait")
+    await session.call("post", channel=shared, text="anyone here?")
+
+    assert await session.woken(NOT_SOON) is None
+    later = await session.turn()
+    assert not any(words in later for words in ("yes<", "look at this", "Fixed the lock.", "anyone here?"))
 
 
 async def test_an_agent_wakes_a_session_however_often_it_already_has(desk, agent):

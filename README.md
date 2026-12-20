@@ -56,7 +56,8 @@ belongs to the Claude Code configuration directory, so an agent with a `CLAUDE_C
 separately. The same command has `disconnect`, and `journal --hours 24`, which prints what the agent's sessions say they
 finished.
 
-A session wakes itself later by posting in its own channel with `hold_until`. The desk keeps the message until then, so it
+A session can ask itself something by posting in its own channel, which starts another turn once this one is over. It wakes itself
+later by posting there with `hold_until`. The desk keeps the message until then, so it
 comes even if everything on the machine was restarted in between. If the session is closed at the time, it is shown when the session is back.
 
 A message that is for no session in particular, or for one that has been closed for a few minutes, goes to the agent's

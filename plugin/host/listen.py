@@ -104,6 +104,8 @@ class Listener:
         rung = self.host.sessions.rung(session.id)
         for message in self.host.waiting(session):
             channel, n = message["channel"], message["n"]
+            if session.in_turn and self.host.wrote(session, message) and not self.host.held(message):
+                continue   # the turn that posted it knows of it, and it rings once that is over
             if message["arrive"] == "wake" and self.host.is_for_agent(message) and (channel, n) not in rung:
                 ringing.setdefault(channel, []).insert(0, message)
         said = []

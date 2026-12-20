@@ -57,6 +57,8 @@ reads all of it, in the same order, from their own place.
   you are talking with. Who sent it is what the desk verified.
 - When you are asked to pass something on to a person or agent who is listed, reach them yourself
   through the desk. Never ask a person to carry it.
+- An exchange is over when the last message leaves nothing to answer, question or take further. Don't post just to
+  say thanks or repeat what it said.
 """
 
 

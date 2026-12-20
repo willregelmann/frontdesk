@@ -140,11 +140,12 @@ class Tools:
 
     def _posted(self, session: Session, arguments: dict[str, Any], posted: dict[str, Any], result: dict[str, Any]) -> None:
         sessions, channel, answers = self.host.sessions, posted["channel"], arguments.get("answers")
-        message = {"channel": channel, "n": posted["n"], "answers": answers}
-        is_entry = channel == session.channel and answers is None
+        message = {"channel": channel, "n": posted["n"], "answers": answers,
+                   "arrive": arguments.get("arrive") or "wake", "for": arguments.get("for_members") or []}
+        is_entry = channel == session.channel and answers is None and message["arrive"] == "wait"
         given = sessions.posted(session.id, message, arguments["text"] if is_entry else None)
         if answers is None and sessions.is_own(channel) and arguments.get("arrive") != "wait":
-            if not given:
+            if not given or channel == session.channel:
                 result["content"].append({"type": "text", "text": "No other session of this agent is given that message. "
                                                                   + self.host.reaching_others(session)})
             elif sessions.is_waiting(session.id, message):

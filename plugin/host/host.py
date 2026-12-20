@@ -85,7 +85,8 @@ class Host:
 
     def waiting(self, session: Session) -> list[Message]:
         """What is waiting for a session to be shown, newest first and without its text."""
-        found = self.desk("waiting", session=session.id, limit=PAGE)
+        # The desk leaves out what the session it is told of posted. Which of that is for the session is known here.
+        found = self.desk("waiting", session=f"besides {session.id}", limit=PAGE)
         self._named(found)
         return self.sessions.to_give(session.id, found["messages"])
 

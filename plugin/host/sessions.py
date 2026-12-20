@@ -8,6 +8,8 @@ every process of every session.
   posted in it.
 - A message that answers one a session posted is for that session. Any other is for the session its channel belongs to or
   is followed by. Once that one has been away too long, or when there is none, it is for the main conversation.
+- A waking message a session posts in its own channel is for that session as well, so it can ask itself something. One
+  that answers somebody else, or names only others, is for them.
 - The main conversation is the session last named as it, or the one that /clear put in its place. When none has been
   named, or it has been away too long, it is the session open longest of those a message can start a turn in.
 - A message is taken in by the one session it is for. The desk keeps one place in a channel for the whole agent, and it
@@ -87,6 +89,7 @@ class Session:
     failed: int      # how many have failed since one finished
     again: float     # when a message may next start a turn in it
     unentered: int   # how many turns have finished since it last wrote in its journal
+    in_turn: bool    # whether a turn is in progress in it
 
 
 Message = dict[str, Any]    # as the desk gives it
@@ -219,7 +222,7 @@ class Sessions:
         return self._one("process = ?", process)
 
     def _one(self, where: str, *values: object) -> Session | None:
-        found = self._rows("SELECT id, began, channel, finished, failed, again, finished - entered_after FROM sessions "
+        found = self._rows("SELECT id, began, channel, finished, failed, again, finished - entered_after, in_turn FROM sessions "
                            f"WHERE {where}", *values)
         return next((Session(*row) for row in found), None)
 
@@ -290,17 +293,23 @@ class Sessions:
             "SELECT channel, n, session FROM posts WHERE (channel, n) IN "
             "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))",
             json.dumps([(m["channel"], n) for m in messages for n in (m["n"], m["answers"])]))}
-        has = dict(self._rows(
-            "SELECT channel, session FROM (SELECT channel, id AS session FROM sessions UNION ALL "
-            "SELECT channel, session FROM followed) WHERE channel IN (SELECT value FROM json_each(?))",
-            json.dumps([*{m["channel"] for m in messages}])))
+        has, own = {}, {}
+        for channel, session, is_own in self._rows(
+                "SELECT channel, session, own FROM (SELECT channel, id AS session, 1 AS own FROM sessions UNION ALL "
+                "SELECT channel, session, 0 FROM followed) WHERE channel IN (SELECT value FROM json_each(?))",
+                json.dumps([*{m["channel"] for m in messages}])):
+            has[channel] = session
+            if is_own:
+                own[channel] = session
         routes = {}
         for m in messages:
             channel = m["channel"]
             by, asked = (posted.get((channel, n)) for n in (m["n"], m["answers"]))
-            # Nobody asks itself: a session that answers its own message is adding to it.
+            # A session that answers its own message is adding to it, wherever it is.
             first = [s for s in (asked if asked != by else None, has.get(channel), present.named) if s]
-            routes[channel, m["n"]] = _Route(by, next(iter(first), None),
+            to_itself = (by is not None and own.get(channel) == by and m["arrive"] == "wake"
+                         and (m["answers"] is None or asked == by) and (not m["for"] or self.agent in m["for"]))
+            routes[channel, m["n"]] = _Route(None if to_itself else by, next(iter(first), None),
                                              next((s for s in first if s in kept), present.main))
         return routes
 

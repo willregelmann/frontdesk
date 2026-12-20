@@ -9,7 +9,7 @@ A time after which a message must not be acted on is **deferred**.
 ## Invariants
 
 - **A held message never appears early, and until it appears nobody but its sender is told of it.**
-- **A held message comes to its sender as well when it appears,** whichever session held it. Nothing else an identity posts comes back to the session that posted it.
+- **A held message comes to its sender as well when it appears,** whichever session held it. Nothing else an identity posts waits for the session that posted it, though a [host](../interfaces/HOOKS.md) can bring a session what it posted to itself.
 - Late is said, never hidden. A held message says the time it was held until, so one that appears after it shows how late.
 - A held message can be taken back by its sender until it appears. Its sender can see everything it is holding, what each says and until when, with what it needs to take one back.
 - The time a message is held until is fixed when it is posted. A restart, or its sender leaving, doesn't move it.

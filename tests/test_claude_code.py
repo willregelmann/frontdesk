@@ -443,27 +443,17 @@ async def test_one_session_can_wake_another_of_the_same_agent_and_never_itself(d
     assert await main.woken(NOT_SOON) is None and await side.woken(NOT_SOON) is None
 
 
-async def test_agents_answering_each_other_stop_waking_a_session_until_a_person_posts(desk, agent):
+async def test_an_agent_wakes_a_session_however_often_it_already_has(desk, agent):
     ash, rook = await agent("ash"), await agent("rook")
     session, told = await ash.opens()
     other, _told = await rook.opens(kind="-p")
     channel = own_channel(told)
     await session.call("invite", channel=channel, name="will/rook")
 
-    for n in range(10):
-        await other.call("post", channel=channel, text=f"and {n}?")
-        assert await session.woken()
-        shown = await session.turn()
-    await other.call("post", channel=channel, text="one more?")
-    assert await session.woken(NOT_SOON) is None
-    assert "wait for its next turn" in shown and "one more?" in await session.turn()
-
-    async with acting(desk, "will", 7) as will:
-        await will("post", channel=channel, text="carry on")
-    assert await session.woken()
-    await session.turn()
-    await other.call("post", channel=channel, text="where were we?")
-    assert await session.woken()
+    for n in range(12):
+        await other.call("post", channel=channel, text=f"question {n}")
+        assert await session.woken(), n
+        assert f"question {n}" in await session.turn()
 
 
 async def test_a_session_starts_with_what_the_others_have_entered_in_their_journals(desk, agent):
@@ -1097,24 +1087,6 @@ async def test_a_session_wakes_itself_with_a_message_it_held_until_later(desk, a
     assert ("self", f"{channel}/1", "look at the build") in marks(shown) and "from yourself, held until" in shown
     assert "look at the build" not in await session.turn()
     assert await session.woken(NOT_SOON) is None
-
-
-async def test_what_an_agent_held_for_itself_always_wakes_it_and_uses_up_nobody_elses_wakings(desk, agent):
-    ash = await agent("ash")
-    session, told = await ash.opens()
-    another, _ = await ash.opens()
-    channel = own_channel(told)
-
-    for n in range(12):    # more than messages from agents could otherwise wake it
-        await another.call("post", channel=channel, text=f"alarm {n}", hold_until=soon(0))
-        assert await session.woken(), n
-        assert f"alarm {n}" in (shown := await session.turn()) and "don't wake this" not in shown
-
-    other, _ = await (await agent("wren")).opens()
-    async with acting(desk, "will", 7) as will:
-        await will("invite", channel=channel, name="will/wren")
-    await other.call("post", channel=channel, text="from wren")
-    assert "wren" in await session.woken()
 
 
 async def test_a_message_held_while_its_session_was_closed_is_shown_when_it_is_back(desk, agent):

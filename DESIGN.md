@@ -132,7 +132,7 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   seconds after its input is closed, not at once. The hook's `timeout` is three weeks, after which a session that has
   been idle all that time isn't woken until its next turn.
 - **A message a session held for itself** is routed by the channel it is in, as anyone's would be: `posts` has no row for it, since
-  it had no number when it was posted. `Host.held` tells one apart, and it is left out of the count of wakings.
+  it had no number when it was posted. `Host.held` tells one apart.
 - **Whether a session is open** is whether its listener holds a lock on a file in `running/`, or its tools do and its
   turn hasn't finished. `claude -p` has no listener. `desk listen` is the same one, for the Monitor tool to run there.
   Claude Code leaves a monitor running when it is killed, so the listener ends by itself once its parent is gone, and
@@ -162,8 +162,8 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
 ## The Hermes plugin
 
 `plugin/hermes.py` is `HOOKS.md` for Hermes, loaded by `plugin/__init__.py` as `plugin.yaml` declares. It is a Hermes
-platform, so a channel is a chat and Hermes itself keeps a conversation for each. It shares the desk client, the sign-in and the
-limit on agents' waking messages with the Claude Code host in `plugin/host/`.
+platform, so a channel is a chat and Hermes itself keeps a conversation for each. It shares the desk client and
+the sign-in with the Claude Code host in `plugin/host/`.
 
 - **It keeps no places of its own.** One gateway process acts as the agent, so the desk's place in each channel is enough. It
   moves when Hermes reports that a turn completed. A turn that failed, which Hermes otherwise follows with a reply

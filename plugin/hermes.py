@@ -19,7 +19,6 @@ import json
 import logging
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -156,13 +155,9 @@ class FrontDesk(BasePlatformAdapter):
     def _next_turn(self, channel: str) -> Turn | None:
         """The turn that what is waiting in a channel starts, if any of it should: the messages from the first not taken
         in, for as long as they are for one conversation."""
-        from host.host import by_person
         messages = [m for m in self.host.read(channel)["messages"] if m["from"] != self.host.agent or self.host.held(m)]
-        waking = [m for m in messages if m["arrive"] == "wake" and self.host.is_for_agent(m)]
-        if not any(by_person(m) or self.host.held(m) for m in waking):
-            allowed = self._wakings(channel) if waking else []
-            if not any(m["n"] in allowed for m in waking):
-                return None
+        if not any(m["arrive"] == "wake" and self.host.is_for_agent(m) for m in messages):
+            return None
         chat = self._chat_for(messages[0])
         ours = []
         for message in messages:
@@ -170,17 +165,6 @@ class FrontDesk(BasePlatformAdapter):
                 break
             ours.append(message)
         return Turn(channel, ours, chat)
-
-    def _wakings(self, channel: str) -> list[int]:
-        """The messages from agents that may start a turn, as many as the Claude Code host allows."""
-        from host.host import SPELL, WAKINGS, by_person
-        wakings: list[int] = []
-        for message in self.host.read_all(channel, since=datetime.now(UTC) - SPELL):
-            if by_person(message):
-                wakings = []
-            elif message["arrive"] == "wake" and message["from"] != self.host.agent and self.host.is_for_agent(message):
-                wakings.append(message["n"])
-        return wakings[:WAKINGS]
 
     def _turn_in(self, chat: str) -> Turn | None:
         return next((turn for turn in self.turns.values() if turn.chat == chat), None)

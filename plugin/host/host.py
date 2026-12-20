@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +17,6 @@ from machine_signin import SignIn
 from host.desk import Desk, Refused
 from host.sessions import Message, Session, Sessions
 
-WAKINGS = 10                   # messages from agents that may wake a session, in one channel in one spell
-SPELL = timedelta(days=1)      # how far back that counts
 PAGE = 200                     # the most the desk returns at once
 ASKING = 2                     # seconds a desk has to refuse being asked before the person is told a page is opening
 
@@ -139,14 +136,6 @@ class Host:
             # A refusal can also be a fault at the desk, and a session would lose its channel over it.
             return any(c["id"] == channel and not c["closed"] for c in self.desk("find", name=self.agent)["your_channels"])
 
-    def read_all(self, channel: str, since: datetime) -> list[Message]:
-        page = self.read(channel, since=since.isoformat(), limit=PAGE)
-        messages = page["messages"]
-        while page["more"]:
-            page = self.read(channel, start=page["next"], limit=PAGE)
-            messages += page["messages"]
-        return messages
-
     def is_for_agent(self, message: Message) -> bool:
         """Whether its sender means it for this agent: the members it names, or everyone when it names none."""
         return not message["for"] or self.agent in message["for"]
@@ -158,20 +147,6 @@ class Host:
                    if main and main.channel and main.id != session.id else "")
         return (f"{to_main}Another session is reached by a post in its own channel, which its journal entries are in, while "
                 "it is open. An answer to a post comes back to the session that posted it.")
-
-    def unanswered_by_people(self, session: Session, channel: str) -> list[int]:
-        """The waking messages agents have posted in a channel for this session, in the last spell and since a person
-        last posted there. Only the first WAKINGS of them start a turn, so two agents can't answer each other
-        without end."""
-        wakings: list[int] = []
-        for message in self.read_all(channel, since=datetime.now(UTC) - SPELL):
-            if by_person(message):
-                wakings = []
-            elif self.held(message):
-                continue
-            elif message["arrive"] == "wake" and not self.wrote(session, message) and self.is_for_agent(message):
-                wakings.append(message["n"])
-        return wakings
 
 
 def by_person(message: Message) -> bool:

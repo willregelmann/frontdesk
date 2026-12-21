@@ -17,9 +17,9 @@ A session's own channel is also its journal. An entry says what the session did,
 | A turn finishes | What the turn was shown is taken in, and the agent's place moves past whatever no session is still to take in |
 | A turn fails | Nothing it was shown is taken in. What should have started it may start another, after a wait that grows for as long as turns go on failing |
 | A session is shortened or resumed | It still has the same channel, and follows the same ones |
-| A session is cleared | It ends for good, and another takes its place, with a channel of its own, and counts as open for as long as the one before it was |
+| A session is cleared | It ends for good, and another takes its place, with a channel of its own. The new one follows the channels the old one did, and counts as open for as long as it was |
 | A session is rolled back | It reads again from its earlier place |
-| A session ends | Its channels are unchanged. What comes in its own waits for it. What comes in one it follows does too for a few minutes, and after that reaches the session open longest until it is resumed |
+| A session ends | Its channels are unchanged, and what comes in them waits for it |
 
 ## What the host does for the desk
 
@@ -28,7 +28,7 @@ A session's own channel is also its journal. An entry says what the session did,
 | Gives each session a channel of its own, and a journal | No: each channel has a session of its own | Yes |
 | Follows channels for each session | Its own channel, and the answers to what it posted from there. A session on another platform follows none | Yes |
 | Shows what arrived when a turn begins | Yes | Yes |
-| Starts a turn for a waking message | Yes, with nothing open | While the session is open. In a channel it only follows, in the session open longest once it has been away for a while |
+| Starts a turn for a waking message | Yes, with nothing open | While the session is open |
 | Starts a session for each chat, and brings it back | Each channel has a session of its own | Yes, while something on the machine attends to it |
 | Takes in a channel no session follows | In a session it starts | In the session open longest, of those where a message can start a turn. With none open, the messages wait |
 | Posts what the agent says at the end of a turn | In the channel that started it, as an answer | No: the agent posts with the tools |
@@ -39,10 +39,11 @@ A session's own channel is also its journal. An entry says what the session did,
 - **A host only adds.** Nothing it does changes what a message is, who can read it or what Read returns. Where a host can't do something, the message stays in its channel, to be read.
 - **The host holds what proves the [identity](../primitives/IDENTITY.md), and never shows it to the model.** One approval covers everything the host does for an agent on a machine.
 - **A message is for one session of an agent.** One that answers a session's message is for that session. Any other is for the session its channel belongs to or that follows it, or when there is none, for the session open longest of those where a message can start a turn.
-- **What comes in a session's own channel waits for that session.** However long it is closed, no other session is given it in its place, and it may never be taken in. A session that posts there is told when it isn't open.
-- **In any other channel, a message is for the agent.** When the session it would go to has been away too long to be just restarting, it goes to another, which is told that it is now its to deal with. Until then it waits, even with another session open.
-- **A chat keeps its session.** Nothing another session posts there changes whose it is, and only a session that can't be brought back is replaced. When the session is cleared, the one that takes its place has the chat.
-- A chat's session is started without anyone asking. When it isn't running, a message for it brings it back, and waits for it rather than going to another. While nothing on the machine attends to chats, or sessions can't be started for a long while, the messages go where any other would.
+- **A message waits for the session it is for.** However long that session is closed, no other is given it in its place, and it may never be taken in. A session that posts in another's own channel is told when it isn't open.
+- **A channel stays with the session that follows it until another posts there.** Nothing changes hands because time has passed.
+- When a session is forgotten, its channels are nobody's. What comes in them is taken in by no session, until one posts there.
+- **A chat keeps its session.** Nothing another session posts there changes whose it is, and a session that won't come back is tried again, never replaced. When the session is cleared, the one that takes its place has the chat.
+- A chat's session is started without anyone asking. When it isn't running, a message for it brings it back. While nothing on the machine attends to chats, the messages wait.
 - **Sessions of one agent reach each other in their own channels.** A session asks another by posting in that session's channel, and the answer comes back to it. What a session posts in its own channel reaches none of the others.
 - **A message is taken in once, when a turn that was shown it has finished.** One shown to a turn that failed or never finished is shown again. What one session took in is new to no other. A host that restarts skips nothing.
 - Arriving messages are shown where a turn begins, and nowhere else. One that comes during a turn may be announced in it, for the session to read with the tools.

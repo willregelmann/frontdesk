@@ -80,8 +80,8 @@ def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:
             session = host.sessions.session(session.id)
         if runs_one_prompt() and time.time() - session.began > STARTING and not host.sessions.is_listening(_process()):
             parts.append("Front Desk: nothing listens for messages to a session run with `claude -p`, so none can start a "
-                         "turn in this one. What comes in its own channel waits for its next turn. What comes in another it "
-                         "follows goes to another session once its turn has been over for a few minutes. What would listen is "
+                         "turn in this one. What comes in its own channel, or in another it follows, waits for its next turn. "
+                         "What would listen is "
                          f"the Monitor tool, for as long as it may run, with the command: exec {host.put_command()} listen")
         if session.unentered:
             parts.append(f"Journal: turns finished since this session's last entry in {session.channel}: "
@@ -188,9 +188,8 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
     shown, left, given = [], MOST_SHOWN, []
     for channel, numbers in waiting.items():
         messages = [m for m in host.read(channel, start=min(numbers), limit=PAGE)["messages"] if m["n"] in numbers]
-        stood_in_for = host.sessions.stood_in_for(session.id, messages)
         for message in messages:
-            words = _told(host, session, message, (channel, message["n"]) in stood_in_for)
+            words = _told(host, session, message)
             if len(words) > left:
                 break
             left -= len(words)
@@ -209,8 +208,8 @@ def _arrived(host: Host, session: Session) -> tuple[list[str], list[Key]]:
             '"wake", so that it wakes them. "wait" is for what can be read later. One that needs no answer needs none.'], given
 
 
-def _told(host: Host, session: Session, message: Message, stands_in: bool) -> str:
-    """A message as a session is shown it, which ``stands_in`` for the one it was for or doesn't."""
+def _told(host: Host, session: Session, message: Message) -> str:
+    """A message as a session is shown it."""
     agent = host.agent
     standing = ("an agent" if message["from_kind"] == "agent" else "a session acting as this person" if not by_person(message)
                 else "the person this agent answers to" if message["from"] == host.answers_to else "a person")
@@ -222,8 +221,7 @@ def _told(host: Host, session: Session, message: Message, stands_in: bool) -> st
         sender = f"{sender}, held until {when(until)}{late}"
     answers = f", answering {message['answers']}" if message["answers"] else ""
     heading = (f"{message['channel']} message {message['n']}, from {sender}{answers}, "
-               f"{when(datetime.fromisoformat(message['posted']))}"
-               + (", for another session, which has gone, so it is this session's to deal with" if stands_in else ""))
+               f"{when(datetime.fromisoformat(message['posted']))}")
     entry = said.entry(said.name(message["channel"], message["n"]), message["from"], agent, message["text"])
     words = said.marked(entry)
     if len(words) <= LONGEST_SHOWN:

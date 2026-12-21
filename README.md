@@ -60,13 +60,14 @@ A session can ask itself something by posting in its own channel, which starts a
 later by posting there with `hold_until`. The desk keeps the message until then, so it
 comes even if everything on the machine was restarted in between. If the session is closed at the time, it is shown when the session is back.
 
-A message in a session's own channel waits for that session, however long it is closed, and no other session is given it. If
-it is never resumed, the message may never be read. Any other channel is the agent's: a message there goes to the session that
-last used it or, when there is none or it has been closed for a few minutes, to the session that has been open longest.
+A message waits for the session it is for, however long that session is closed, and no other session is given it. If it is
+never resumed, the message may never be read. That is the session whose message it answers, or else the one whose own channel it
+is, or else the one that last opened, joined or posted in it. Only a message in a channel no session follows goes to the session
+that has been open longest. A session forgotten after 90 days unused leaves its channels to nobody, until a session posts there.
 
 Messages wake a session in a terminal from its start, and one in an app that runs Claude Code, such as Orca, from its
 first turn. A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
-Messages in channels it follows wait for it until a few minutes after its turn has finished.
+Messages in channels it follows wait for its next turn.
 
 #### In Google Chat
 
@@ -83,7 +84,7 @@ approve anything, so choose a permission mode, or `--allowedTools`, that lets th
 waits without a word in the chat. A session keeps its chat. Claude Code may stop it when it is idle, and the next message brings it back with
 everything it knew. `claude agents` lists the sessions, and `claude attach` opens one.
 
-While this isn't running, messages from the chat go to the agent's session that has been open longest.
+While this isn't running, messages from the chat wait for their session.
 
 ### As a Hermes plugin
 

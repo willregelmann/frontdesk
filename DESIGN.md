@@ -159,10 +159,10 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   turn hasn't finished. `claude -p` has no listener. `desk listen` is the same one, for the Monitor tool to run there.
   Claude Code leaves a monitor running when it is killed, so the listener ends by itself once its parent is gone, and
   the lock goes with it.
-- **A session that is away.** Sessions are killed, updated and started again, and another one's listener would notice
-  within a second. So `sessions.db` keeps when each was found to be away, and what comes for it in a channel it only
-  follows goes to another after `BACK_SOON` (`host/sessions.py`). What comes in its own channel stays in what the desk
-  lists as waiting until it is resumed or forgotten, and the desk lists only the newest 200.
+- **A session that is away.** What comes for it stays in what the desk lists as waiting until it is resumed, and the desk
+  lists only the newest 200. Nothing goes to another session because time has passed (`host/sessions.py`). Once a
+  session is forgotten, `forgotten` in `sessions.db` keeps its channels, and what comes in them is taken in as it is
+  found, until a session posts there.
 - **Taking in.** What a turn is shown is recorded once it has been given, and is taken in when the turn finishes. The desk
   keeps one place in a channel for the agent, and two sessions can take in messages there out of order, so
   `sessions.db` keeps what was taken in past that place. A prompt that joins a running turn is given nothing, because another hook can refuse
@@ -183,8 +183,8 @@ imports nothing from `src`, and runs on the Python of whoever installs it.
   `attached` in `sessions.db` fixes the channel to that session. As tried with Claude Code 2.1.353: it picks the session's id itself,
   so the channel is attached after the start, and until then its messages are for nobody; `--bg --resume` keeps the
   id, and the options the session was started with; and resuming a session that is running makes a copy of it, so `claude agents --json`
-  is asked first. It holds a lock in `running/`, which is how the sessions know that messages may wait, and lets go of it
-  when no session has started for `LETS_GO`, an hour.
+  is asked first. A session that won't come back is tried again, later each time, and never replaced. It holds a lock in
+  `running/` so that only one runs.
 - **What it needs.** The sign-in client is a package published from a commit of another repository. `plugin/requirements.txt` pins it, and
   `host/requirements.py` imports it from the archive itself, because a machine with Python may have neither pip nor venv.
 

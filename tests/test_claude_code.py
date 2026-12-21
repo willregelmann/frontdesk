@@ -32,7 +32,6 @@ SOON = 15        # seconds for something that should happen
 NOT_SOON = 3     # seconds to be sure that something didn't
 LOOKED = 20      # longer than a listener goes without looking
 STARTED = 21     # longer than a listener has to start in
-GONE = 121       # longer than a session can be away for and keep what is for it
 LONG_GONE = 24 * 3600
 
 
@@ -431,7 +430,7 @@ async def test_what_comes_in_a_sessions_own_channel_waits_for_it_however_long_it
     assert [words for *_, words in marks(await session.turn())] == ["just after it closed", "long after", "from another session"]
 
 
-async def test_what_comes_in_a_channel_a_closed_session_followed_goes_to_one_told_it_stands_in(desk, agent):
+async def test_what_comes_in_a_channel_a_closed_session_follows_waits_for_it_however_long_it_is_closed(desk, agent):
     ash = await agent("ash")
     other, _told = await ash.opens()
     session, _told = await ash.opens()
@@ -440,28 +439,26 @@ async def test_what_comes_in_a_channel_a_closed_session_followed_goes_to_one_tol
 
     async with acting(desk, "will", 7) as will:
         await will("post", channel=channel, text="anyone?")
-        assert await other.woken(NOT_SOON) is None and "anyone?" not in await other.turn()
-        await ash.later(GONE)
+        await ash.later(LONG_GONE)
+        await will("post", channel=channel, text="long after")
+        assert await other.woken(NOT_SOON * 2) is None and marks(await other.turn()) == []
+    session, _told = await ash.opens(session.session)
 
-        assert await other.woken()
-        shown = await other.turn()
-    assert "anyone?" in shown and "to deal with" in shown
+    assert [words for *_, words in marks(await session.turn())] == ["anyone?", "long after"]
 
 
 async def test_a_killed_session_leaves_nothing_listening_in_its_place(desk, agent):
     ash = await agent("ash")
-    main, _told = await ash.opens()
-    side, _told = await ash.opens()
-    await side.turn_begins()
-    channel = body(await side.call("open", members=["will"]))["channel"]
+    killed, _told = await ash.opens()
+    other, _told = await ash.opens()
+    await killed.turn_begins()
+    await killed.killed()    # which leaves what it started running
 
     async with acting(desk, "will", 7) as will:
-        await will("post", channel=channel, text="still there?", arrive="wait")
-    assert "still there?" not in await main.turn()
-    await side.killed()    # which leaves what it started running
-    await ash.later(GONE)
+        fresh = (await will("open", members=["will/ash"]))["channel"]
+        await will("post", channel=fresh, text="still there?", arrive="wait")
 
-    assert "still there?" in await main.shown_within_a_few_turns("still there?")
+    assert "still there?" in await other.shown_within_a_few_turns("still there?")
 
 
 async def test_a_message_goes_to_the_session_that_last_posted_in_its_channel(desk, agent):
@@ -810,12 +807,13 @@ async def test_what_one_session_took_in_is_never_brought_to_another(desk, agent)
         await side.woken()
         assert len(marks(await side.shown_within_a_few_turns("for the side session"))) >= 1
         await side.ends()
-        await ash.later(GONE)
+        await main.call("post", channel=channel, text="I'll take this one", arrive="wait")
         assert marks(await main.turn()) == []
 
         await will("post", channel=channel, text="while it was closed")
         assert await main.woken() and "while it was closed" in await main.turn()
         again, _told = await ash.opens(side.session)
+        await again.call("post", channel=channel, text="back", arrive="wait")
         assert marks(await again.turn()) == []
         await will("post", channel=channel, text="now that it is back")
         assert await again.woken() and len(marks(await again.turn())) == 1
@@ -824,21 +822,17 @@ async def test_what_one_session_took_in_is_never_brought_to_another(desk, agent)
 async def test_a_session_nothing_can_wake_is_open_until_it_ends(desk, agent):
     ash = await agent("ash")
     main, _told = await ash.opens()
-    headless, _told = await ash.opens(kind="-p")
+    headless, told = await ash.opens(kind="-p")
 
     await headless.turn_begins()
-    channel = body(await headless.call("open", members=["will"]))["channel"]
-    await headless.call("post", channel=channel, text="which one?")
-    await ash.later(GONE)
-    async with acting(desk, "will", 7) as will:
-        await will("post", channel=channel, text="the second")
-        assert "the second" not in await main.turn()
-        await headless.turn_finishes()
-        await headless.ends()
-        await ash.later(GONE)
+    await ash.later(LONG_GONE)
+    while_open = await main.call("post", channel=own_channel(told), text="are you there?")
+    await headless.turn_finishes()
+    await headless.ends()
+    once_ended = await main.call("post", channel=own_channel(told), text="and now?")
 
-    assert await main.woken(within=30)
-    assert [words for _by, _id, words in marks(await main.turn())] == ["the second"]
+    assert len(while_open["content"]) == 1
+    assert "isn't open" in once_ended["content"][1]["text"]
 
 
 async def test_a_post_the_desk_accepted_is_reported_so_whatever_is_lost_afterwards(desk, agent, network):
@@ -894,7 +888,7 @@ async def test_starting_a_session_costs_no_more_however_many_there_have_been(des
     assert asked[7] <= asked[1] and files[7] <= files[1]
 
 
-async def test_an_answer_goes_to_the_session_that_asked_while_it_is_open(desk, agent):
+async def test_an_answer_goes_to_the_session_that_asked_however_long_it_is_closed(desk, agent):
     ash = await agent("ash")
     main, told = await ash.opens()
     side, _told = await ash.opens()
@@ -912,9 +906,12 @@ async def test_an_answer_goes_to_the_session_that_asked_while_it_is_open(desk, a
         assert await side.woken() and [m[2] for m in marks(await side.turn())] == ["to the side session"]
         assert await main.woken() and [m[2] for m in marks(await main.turn())] == ["to the main one"]
         await side.ends()
-        await ash.later(GONE)
+        await ash.later(LONG_GONE)
         await will("post", channel=channel, text="nobody else is here", answers=1)
-        assert await main.woken() and [m[2] for m in marks(await main.turn())] == ["nobody else is here"]
+        assert await main.woken(NOT_SOON * 2) is None and marks(await main.turn()) == []
+    side, _told = await ash.opens(side.session)
+
+    assert [m[2] for m in marks(await side.turn())] == ["nobody else is here"]
 
 
 async def test_a_session_is_told_how_to_reach_another_and_when_a_post_reaches_none(desk, agent):
@@ -929,7 +926,7 @@ async def test_a_session_is_told_how_to_reach_another_and_when_a_post_reaches_no
     assert len(heard["content"]) == 1 and "reached by a post in its own channel" in unheard["content"][1]["text"]
 
 
-async def test_a_session_with_no_listener_says_so_and_what_comes_where_it_follows_goes_to_one_that_has_one(desk, agent):
+async def test_a_session_with_no_listener_says_so_and_what_comes_where_it_follows_waits_for_it(desk, agent):
     ash = await agent("ash")
     session, _told = await ash.opens(kind="-p")
     channel = body(await session.call("open", members=["will"]))["channel"]
@@ -940,9 +937,9 @@ async def test_a_session_with_no_listener_says_so_and_what_comes_where_it_follow
         await will("post", channel=channel, text="with no other session open")
         shown = await session.turn()
         listening, _told = await ash.opens()
-        await ash.later(GONE)
+        await ash.later(LONG_GONE)
         await will("post", channel=channel, text="with another")
-        assert await listening.woken(within=30) and "with another" in await listening.turn()
+        assert await listening.woken(NOT_SOON * 2) is None and "with another" not in await listening.turn()
 
         [command] = re.findall("exec .* listen", shown)
         await session.order(do="monitor", command=command)
@@ -951,7 +948,7 @@ async def test_a_session_with_no_listener_says_so_and_what_comes_where_it_follow
 
     assert "nothing listens" in shown and "with no other session open" in shown
     again = await session.turn()
-    assert "once it listens" in again and "with another" not in again and "nothing listens" not in again
+    assert "with another" in again and "once it listens" in again and "nothing listens" not in again
 
 
 @pytest.mark.parametrize("kind", ["terminal", "app"])
@@ -1079,6 +1076,26 @@ async def test_a_session_restarted_after_a_moment_gets_what_came_for_it_and_whoe
 
     assert "isn't open" in posted["content"][1]["text"]
     assert [words for *_, words in marks(await side.turn())] == ["from the other session", "from will"]
+
+
+async def test_a_channel_whose_session_was_forgotten_is_taken_in_by_nobody_until_a_session_posts_there(desk, agent):
+    ash = await agent("ash")
+    gone, told = await ash.opens()
+    followed = body(await gone.call("open", members=["will"]))["channel"]
+    await gone.turn()
+    await gone.ends()
+    await ash.later(100 * 24 * 3600)
+    other, _told = await ash.opens()
+
+    async with acting(desk, "will", 7) as will:
+        await will("post", channel=own_channel(told), text="in its own")
+        await will("post", channel=followed, text="in one it followed")
+        assert await other.woken(NOT_SOON * 2) is None and marks(await other.turn()) == []
+        await other.call("post", channel=followed, text="I'll take this", arrive="wait")
+        await will("post", channel=followed, text="now")
+        assert await other.woken()
+
+    assert [m[2] for m in marks(await other.turn())] == ["now"]
 
 
 async def test_the_session_open_longest_is_still_that_after_a_restart(desk, agent):
@@ -1216,7 +1233,7 @@ async def test_a_chats_session_that_isnt_running_is_brought_back_by_a_message_ho
     session = await its_session(ash, chat)
     await session.turn()
     await session.ends()
-    await ash.later(GONE * 100)
+    await ash.later(LONG_GONE)
     await ash.asked_for(1)    # nothing brings it back until there is something for it
 
     async with acting(desk, "will", 7) as will:
@@ -1252,36 +1269,39 @@ async def test_a_chat_goes_with_its_session_when_that_is_cleared(desk, pool, age
     await ash.asked_for(1)
 
 
-async def test_a_session_that_cant_be_brought_back_is_replaced(desk, pool, agent):
+async def test_a_chats_session_that_cant_be_brought_back_is_tried_again_and_never_replaced(desk, pool, agent):
     ash = await agent("ash")
     await ash.attends()
     chat = await a_chat(pool)
     session = await its_session(ash, chat)
     await session.turn()
     await session.ends()
-    await ash.later(GONE)
+    await ash.later(LONG_GONE)
     ash.background_breaks()
     async with acting(desk, "will", 7) as will:
         await will("post", channel=chat, text="anyone?")
-    for _ in range(3):
+    for _ in range(5):
         await asyncio.sleep(6)
         await ash.later(600)
     ash._background.with_suffix(".broken").unlink()
     await ash.later(600)
 
     asked = await ash.asked_for(2)
-    assert "--resume" not in asked["asked"] and asked["sessionId"] != session.session
+    assert (asked["sessionId"], asked["asked"][:3]) == (session.session, ["--bg", "--resume", session.session])
 
 
-async def test_what_is_said_in_a_chat_reaches_the_session_open_longest_while_nothing_attends_to_chats(desk, pool, agent):
+async def test_what_is_said_in_a_chat_waits_for_its_session_while_nothing_attends_to_chats(desk, pool, agent):
     ash = await agent("ash")
     longest, _told = await ash.opens(str(uuid.uuid4()))
     chat = await a_chat(pool)
 
     async with acting(desk, "will", 7) as will:
         await will("post", channel=chat, text="hello")
+    assert await longest.woken(LOOKED) is None
+    await ash.attends()
+    session = await its_session(ash, chat)
 
-    assert chat in await longest.woken()
+    assert chat in await session.woken() and "hello" in await session.turn()
 
 
 async def test_one_thing_attends_to_an_agents_chats(desk, agent):

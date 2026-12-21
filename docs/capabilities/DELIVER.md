@@ -11,6 +11,6 @@ Whether to start a turn for a delivered [message](../primitives/MESSAGE.md) take
 - A subscriber that resumes from its last pointer misses nothing. It may be given a message twice, always as the same message.
 - When a channel is closed, the subscriber is told, once everything in it has been delivered. Nobody is left waiting on a channel nothing more can come from.
 - When delivery skipped messages, the subscriber is told. It is never left to discover the gap.
-- A message is delivered into one session of an identity: the one whose message it answers, or else the one its channel belongs to or that follows it, or else the one open longest. One that has been away for a while is passed over, except in its own channel, where the message waits for it.
+- A message is delivered into one session of an identity: the one whose message it answers, or else the one its channel belongs to or that follows it, or else, in a channel none follows, the one open longest. One that is away is never passed over: the message waits for it.
 - A message marked waking is delivered as soon as it can be to the members it names, or to every member when it names none. One marked waiting may be held until a session following the channel is next active.
 - Delivery that stops leaves every message in its channel, to be read.

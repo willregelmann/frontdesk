@@ -24,8 +24,6 @@ from host.running import ATTENDANT
 
 LOOK_EVERY = 5                           # seconds
 RETRY_FIRST, RETRY_LONGEST = 10, 600     # seconds before a session that didn't start is tried again: doubling, and the most
-GIVES_UP = 3                             # times a session can fail to come back before another takes its place
-LETS_GO = 3600                           # seconds of starting nothing before messages stop waiting for chats' sessions
 STARTING = 60                            # seconds Claude Code has to start one, and then for it to be here
 
 _READY = ("Front Desk started this session for a conversation in {service}: {channel}, {description}. You are this agent in "
@@ -45,8 +43,7 @@ class Attendant:
         self.host, self.directory, self.options = host, directory, options
         self._failed: dict[str, tuple[int, float]] = {}    # by channel: how many times running, and when to try again
         self._starting: dict[str, float] = {}              # by session: until when it may not be here yet
-        self._since: float | None = None                   # since when sessions have failed to start
-        self._held: IO | None = None
+        self._held: IO | None = None                       # while this is the one that attends
 
     def run(self) -> None:
         self._held = self.host.sessions.running.beside(*ATTENDANT)
@@ -60,17 +57,7 @@ class Attendant:
             except (SignInError, Refused) as failure:
                 if str(failure) != told:
                     _say(told := str(failure))
-            self._answer_for_chats()
             time.sleep(LOOK_EVERY)
-
-    def _answer_for_chats(self) -> None:
-        """Messages wait for the sessions of chats only while this can start them. When it can't for long, they go where any
-        other would."""
-        if self._since is None:
-            self._held = self._held or self.host.sessions.running.beside(*ATTENDANT)
-        elif self._held and time.time() - self._since > LETS_GO:
-            self._held.close()
-            self._held = None
 
     def _look(self) -> None:
         sessions, agent = self.host.sessions, self.host.agent
@@ -96,14 +83,9 @@ class Attendant:
         except NotStarted as failure:
             wait = min(RETRY_FIRST * 2**times, RETRY_LONGEST)
             self._failed[channel] = times + 1, time.time() + wait
-            self._since = self._since or time.time()
             _say(f"no session for {channel}, trying again in {wait} s: {failure}")
-            if times + 1 == GIVES_UP and channel in self.host.sessions.attached():
-                _say(f"the session of {channel} can't be brought back, so another takes its place")
-                self.host.sessions.drop(channel)
         else:
             self._failed.pop(channel, None)
-            self._since = None
 
     def _start(self, chat: dict[str, Any]) -> None:
         # Its id is Claude Code's to choose, so it has the channel only once it has started. Until then a message waits.

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -24,9 +25,10 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import FileResponse, PlainTextResponse
 
-from frontdesk import hold, store, telemetry, tools
+from frontdesk import google_chat, hold, store, telemetry, tools
 from frontdesk.deliver import Arrivals
 from frontdesk.events import Events
+from frontdesk.google_chat import App, Google, GoogleChat
 from frontdesk.signin import SCOPE, Approvals, GitHubApp, Pages, ThisMachine, WayIn
 
 LOGO = Path(__file__).parent / "logo"
@@ -41,6 +43,8 @@ class Config:
     port: int = 8000
     traces_endpoint: str | None = None
     version: str | None = None
+    chat_apps: Mapping[str, App] = field(default_factory=dict)   # an agent's own Google Chat app, by its name
+    chat_people: Mapping[str, str] = field(default_factory=dict)   # a person's name here, by their Google account
 
     @classmethod
     def from_env(cls) -> Config:
@@ -48,7 +52,9 @@ class Config:
         return cls(database_url=os.environ["DATABASE_URL"], base_url=base_url, way_in=_way_in(base_url),
                    secret_key=os.environ["SECRET_KEY"], port=int(os.environ.get("PORT", "8000")),
                    traces_endpoint=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
-                   version=os.environ.get("OTEL_SERVICE_VERSION"))
+                   version=os.environ.get("OTEL_SERVICE_VERSION"),
+                   chat_apps={agent: App(**app) for agent, app in json.loads(os.environ.get("GOOGLE_CHAT_APPS", "{}")).items()},
+                   chat_people=json.loads(os.environ.get("GOOGLE_CHAT_PEOPLE", "{}")))
 
 
 def _way_in(base_url: str) -> WayIn:
@@ -61,7 +67,8 @@ def _way_in(base_url: str) -> WayIn:
                      frozenset(int(id) for id in os.environ["GITHUB_ALLOWED_IDS"].split(",")))
 
 
-def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str) -> Starlette:
+def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str,
+               google: Google | None = None, chat_people: Mapping[str, str] | None = None) -> Starlette:
     resource = f"{base_url}/mcp"
     approvals = Approvals(pool, base_url, resource)
     auth = AuthSettings(issuer_url=base_url, resource_server_url=resource, validate_token_resource=True,
@@ -69,10 +76,11 @@ def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str
                             enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
                         revocation_options=RevocationOptions(enabled=True), required_scopes=[SCOPE])
     arrivals = Arrivals(pool)
+    chat = GoogleChat(pool, arrivals, google or Google({}), chat_people or {}, base_url)
 
     @asynccontextmanager
     async def running(_server: MCPServer) -> AsyncIterator[None]:
-        async with arrivals.running(), hold.running(pool, arrivals):
+        async with arrivals.running(), hold.running(pool, arrivals), chat.running():
             yield
 
     server = MCPServer("frontdesk", instructions=tools.INSTRUCTIONS, auth_server_provider=approvals, auth=auth,
@@ -82,6 +90,7 @@ def create_app(pool: asyncpg.Pool, base_url: str, way_in: WayIn, secret_key: str
     pages = Pages(approvals, way_in, secret_key)
     server.custom_route("/", ["GET"])(pages.visit)
     server.custom_route("/signin", ["GET"])(pages.start)
+    server.custom_route(google_chat.PATH, ["POST"])(chat.receive)
     server.custom_route(way_in.callback, ["GET"])(pages.returned)
     server.custom_route("/signin/approve", ["POST"])(pages.decide)
     server.custom_route("/signin/withdraw", ["POST"])(pages.withdraw)
@@ -117,7 +126,8 @@ async def serve(config: Config) -> None:
     if config.traces_endpoint:
         telemetry.start_tracing(OTLPSpanExporter(), config.version)
     pool = await store.connect(config.database_url)
-    app = create_app(pool, config.base_url, config.way_in, config.secret_key)
+    app = create_app(pool, config.base_url, config.way_in, config.secret_key, Google(config.chat_apps),
+                     config.chat_people)
     await listen(app, config.way_in.host, config.port).serve()
 
 

@@ -4,6 +4,8 @@ The moments a host gives the desk, where the host runs an agent and lets the des
 
 Each session has a [channel](../primitives/CHANNEL.md) of its own, and follows any other it was the last to open, join or post in. A session is open while a message can start a turn in it, or a turn is in progress in it.
 
+A channel that a [connector](CONNECTORS.md) carries from a chat is attached to one session, which is started for it and is the agent in that chat.
+
 A session's own channel is also its journal. An entry says what the session did, why, and where the result is. The agent's other sessions and the person it answers to read it there like any other [message](../primitives/MESSAGE.md).
 
 ## Moments the host provides
@@ -27,6 +29,7 @@ A session's own channel is also its journal. An entry says what the session did,
 | Follows channels for each session | Its own channel, and the answers to what it posted from there. A session on another platform follows none | Yes |
 | Shows what arrived when a turn begins | Yes | Yes |
 | Starts a turn for a waking message | Yes, with nothing open | While the session is open. In a channel it only follows, in the session open longest once it has been away for a while |
+| Starts a session for each chat, and brings it back | Each channel has a session of its own | Yes, while something on the machine attends to it |
 | Takes in a channel no session follows | In a session it starts | In the session open longest, of those where a message can start a turn. With none open, the messages wait |
 | Posts what the agent says at the end of a turn | In the channel that started it, as an answer | No: the agent posts with the tools |
 | Reads again after a session is rolled back | No | No: what the session took in is there to be read |
@@ -38,6 +41,8 @@ A session's own channel is also its journal. An entry says what the session did,
 - **A message is for one session of an agent.** One that answers a session's message is for that session. Any other is for the session its channel belongs to or that follows it, or when there is none, for the session open longest of those where a message can start a turn.
 - **What comes in a session's own channel waits for that session.** However long it is closed, no other session is given it in its place, and it may never be taken in. A session that posts there is told when it isn't open.
 - **In any other channel, a message is for the agent.** When the session it would go to has been away too long to be just restarting, it goes to another, which is told that it is now its to deal with. Until then it waits, even with another session open.
+- **A chat keeps its session.** Nothing another session posts there changes whose it is, and only a session that can't be brought back is replaced. When the session is cleared, the one that takes its place has the chat.
+- A chat's session is started without anyone asking. When it isn't running, a message for it brings it back, and waits for it rather than going to another. While nothing on the machine attends to chats, or sessions can't be started for a long while, the messages go where any other would.
 - **Sessions of one agent reach each other in their own channels.** A session asks another by posting in that session's channel, and the answer comes back to it. What a session posts in its own channel reaches none of the others.
 - **A message is taken in once, when a turn that was shown it has finished.** One shown to a turn that failed or never finished is shown again. What one session took in is new to no other. A host that restarts skips nothing.
 - Arriving messages are shown where a turn begins, and nowhere else. One that comes during a turn may be announced in it, for the session to read with the tools.

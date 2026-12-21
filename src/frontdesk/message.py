@@ -18,7 +18,7 @@ LONGEST_SESSION = 200
 # An envelope's fields, from a message m and its sender s.
 ENVELOPE = """
     m.channel, m.seq, m.sender, s.name AS sender_name, s.kind AS sender_kind, m.session, m.arrive, m.posted_at,
-    m.held_until,
+    m.held_until, (SELECT carried_by FROM channels WHERE id = m.channel) AS carried_by,
     (SELECT seq FROM messages WHERE id = m.answers) AS answers_seq,
     ARRAY(SELECT name FROM identities WHERE id = ANY (m.for_members) ORDER BY name) AS for_names
 """
@@ -51,6 +51,7 @@ class Envelope:
     posted_at: datetime
     held_until: datetime | None   # for one that was held
     answers_seq: int | None
+    carried_by: str | None        # the connector that carries its channel to and from a chat elsewhere
 
     @classmethod
     def from_row(cls, row: asyncpg.Record) -> Self:

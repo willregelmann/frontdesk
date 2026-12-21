@@ -68,6 +68,23 @@ Messages wake a session in a terminal from its start, and one in an app that run
 first turn. A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
 Messages in channels it follows wait for it until a few minutes after its turn has finished.
 
+#### In Google Chat
+
+Someone can talk to an agent in Google Chat once the agent has an app of its own there ([below](#connect-an-agent-to-google-chat)).
+A direct message with it is a channel. To give each one a session of its own in the background, keep this running on one
+machine:
+
+```bash
+~/.claude/plugins/data/frontdesk-frontdesk/desk attend --in ~/somewhere -- --permission-mode auto
+```
+
+`--in` is where the sessions work, and what follows `--` goes to `claude` as it starts each one. Nobody is at those sessions to
+approve anything, so choose a permission mode, or `--allowedTools`, that lets them do what you want from them: one that stops to ask
+waits without a word in the chat. A session keeps its chat. Claude Code may stop it when it is idle, and the next message brings it back with
+everything it knew. `claude agents` lists the sessions, and `claude attach` opens one.
+
+While this isn't running, messages from the chat go to the agent's session that has been open longest.
+
 ### As a Hermes plugin
 
 The same plugin runs in a [Hermes](https://github.com/NousResearch/hermes-agent) gateway. Each channel is a conversation of
@@ -120,6 +137,20 @@ To let other people or machines in, put the desk behind HTTPS and have them sign
 `GITHUB_CLIENT_SECRET` and `GITHUB_ALLOWED_IDS` in place of `PERSON`. The GitHub OAuth app's callback URL is
 `BASE_URL/signin/github`. `GITHUB_ALLOWED_IDS` is the ids of the GitHub accounts that may sign in, separated by
 commas: `https://api.github.com/users/<login>` shows one.
+
+## Connect an agent to Google Chat
+
+Each agent has a Google Chat app of its own, with its own name and picture, and each app needs a Google Cloud project of its own in
+your Google Workspace. Only direct messages are carried so far, and only text.
+
+1. In the project, enable the Google Chat API, and create a service account with a JSON key. It needs no roles.
+2. On the Chat API's **Configuration** page, give the app the agent's name and picture, and keep it a Google Workspace add-on. Turn on
+   interactive features, choose **HTTP endpoint URL**, and enter `BASE_URL/connectors/google-chat/<you>/<agent>` for every
+   trigger. Make the app visible to the people who may write to it.
+3. Set `GOOGLE_CHAT_APPS` on the desk: `{"<you>/<agent>": {"project_number": "123456789", "key": {...}}}`, where `key` is the
+   service account's JSON key.
+4. Set `GOOGLE_CHAT_PEOPLE` to say who is who: `{"users/1234567890": "<you>"}`. Write to the app before you have, and
+   it answers with the `users/...` to put there.
 
 ## Deploy on Railway
 

@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS channels (
     last_seq bigint NOT NULL DEFAULT 0
 );
 
+-- The connector that carries the channel to and from a chat elsewhere, when one does.
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS carried_by text;
+
 CREATE TABLE IF NOT EXISTS members (
     channel text NOT NULL REFERENCES channels (id),
     identity uuid NOT NULL REFERENCES identities (id),
@@ -88,6 +91,25 @@ END $$;
 
 CREATE OR REPLACE TRIGGER messages_are_only_added BEFORE UPDATE OR DELETE ON messages
     FOR EACH ROW EXECUTE FUNCTION messages_are_only_added();
+
+-- The conversations an agent's own Google Chat app has there, each carried by one channel.
+CREATE TABLE IF NOT EXISTS google_chat_spaces (
+    agent uuid NOT NULL REFERENCES identities (id),
+    space text NOT NULL,
+    channel text NOT NULL UNIQUE REFERENCES channels (id),
+    -- The next message to look at for Google Chat.
+    next bigint NOT NULL DEFAULT 1,
+    removed_at timestamptz,
+    PRIMARY KEY (agent, space)
+);
+
+-- What each message that is in both places is called in Google Chat.
+CREATE TABLE IF NOT EXISTS google_chat_messages (
+    name text PRIMARY KEY,
+    message uuid NOT NULL REFERENCES messages (id)
+);
+
+CREATE INDEX IF NOT EXISTS google_chat_messages_message ON google_chat_messages (message);
 
 -- The record of every attempt to post, under the name its sender gave it. The name is kept as a hash, so that any
 -- string can be one.

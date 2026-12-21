@@ -78,6 +78,8 @@ class ShownEnvelope(BaseModel):
     answers: int | None = Field(description="The number of the message it answers")
     held_until: str | None = Field(json_schema_extra={"format": "date-time"}, description="The time it was held until, if "
                                    "it was. How long after it was `posted` is how late it appeared")
+    carried_by: str | None = Field(description="The chat service its channel is carried to and from, such as google-chat, "
+                                               "when it is. People there see what is posted in it")
 
 
 class Shown(ShownEnvelope):
@@ -94,7 +96,7 @@ def envelope(message: Envelope) -> dict[str, Any]:
     return ShownEnvelope(n=message.seq, channel=message.channel, sender=message.sender_name,
                          sender_kind=message.sender_kind, session=message.session, arrive=message.arrive,
                          for_members=message.for_names, posted=message.posted_at.isoformat(),
-                         answers=message.answers_seq,
+                         answers=message.answers_seq, carried_by=message.carried_by,
                          held_until=message.held_until and message.held_until.isoformat()).model_dump()
 
 

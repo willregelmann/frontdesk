@@ -1,6 +1,6 @@
 """Which Claude Code processes are running. Each has the plugin's tools beside it, whatever kind of session it runs, and
 a listener while a message can start a turn in it. Neither outlives it, however it ends, and each holds a lock on a file
-named after it for as long as it runs.
+named after it for as long as it runs. So does the one that attends to chats, while it can.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import IO
 
 TOOLS, LISTENER = "tools", "listener"
+ATTENDANT = 0, "attendant"    # what brings back the sessions of chats, beside no session
 
 
 class Running:

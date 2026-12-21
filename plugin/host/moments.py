@@ -18,7 +18,6 @@ from host.desk import Refused
 from host.host import PAGE, Host, Message, by_person
 from host.sessions import Key, Session
 
-MAIN = "AGENT_MAIN_SESSION"    # where whatever runs the agent gives the id of the session that is its main conversation
 MOST_SHOWN = 6_000             # characters of messages: Claude Code takes at most 10,000 of anything from one hook
 LONGEST_SHOWN = 4_000          # characters of one message
 RECENT = 3 * 24 * 3600         # seconds
@@ -81,8 +80,8 @@ def _turn_begins(host: Host, moment: dict[str, Any], give: Give) -> None:
             session = host.sessions.session(session.id)
         if runs_one_prompt() and time.time() - session.began > STARTING and not host.sessions.is_listening(_process()):
             parts.append("Front Desk: nothing listens for messages to a session run with `claude -p`, so none can start a "
-                         "turn in this one. What comes for it waits for its next turn, or goes to another session once this "
-                         "one has been idle for a while. What would listen is "
+                         "turn in this one. What comes in its own channel waits for its next turn. What comes in another it "
+                         "follows goes to another session once its turn has been over for a few minutes. What would listen is "
                          f"the Monitor tool, for as long as it may run, with the command: exec {host.put_command()} listen")
         if session.unentered:
             parts.append(f"Journal: turns finished since this session's last entry in {session.channel}: "
@@ -134,8 +133,7 @@ def runs_one_prompt() -> bool:
 
 def _running(host: Host, moment: dict[str, Any]) -> Session:
     """The session this is a moment in. A plugin that was added to a running session has missed its start."""
-    return host.sessions.began(moment["session_id"], _process(), os.environ.get(MAIN) == moment["session_id"],
-                               cleared=moment.get("source") == "clear")
+    return host.sessions.began(moment["session_id"], _process(), cleared=moment.get("source") == "clear")
 
 
 # -- what a session is told ---------------------------------------------------------------------------
@@ -153,7 +151,7 @@ def _introduction(host: Host, session: Session, cwd: str) -> str:
             "a channel this session last posted in, reaches this session and can start a turn in it. What this session "
             f"posts in {channel} reaches no other session. With `arrive` \"wake\" it comes back to this session and starts a "
             "turn once this one is over: that is how to ask yourself something, or with `hold_until`, to wake yourself later. "
-            f"One that answers someone else, or names only others in `for_members`, doesn't. {host.reaching_others(session)} "
+            f"One that answers someone else, or names only others in `for_members`, doesn't. {host.reaching_others()} "
             f"{answers_to}{channel} is also its journal, read by its other sessions and by whoever it answers to. {_ENTRY}\n"
             f"{host.put_command()} journal prints what every session has entered lately.")
     entries = host.sessions.entries(time.time() - RECENT, besides=session.id, most=RECENT_ENTRIES)
@@ -216,9 +214,7 @@ def _told(host: Host, session: Session, message: Message, stands_in: bool) -> st
     agent = host.agent
     standing = ("an agent" if message["from_kind"] == "agent" else "a session acting as this person" if not by_person(message)
                 else "the person this agent answers to" if message["from"] == host.answers_to else "a person")
-    main = host.sessions.main()
-    mine = "the main conversation" if main and main.id == message["session"] else "another session"
-    sender = ("yourself" if host.wrote(session, message) else f"{mine} of {agent}" if message["from"] == agent else
+    sender = ("yourself" if host.wrote(session, message) else f"another session of {agent}" if message["from"] == agent else
               f"{message['from']} ({standing})")
     if host.held(message):
         until, posted = datetime.fromisoformat(message["held_until"]), datetime.fromisoformat(message["posted"])

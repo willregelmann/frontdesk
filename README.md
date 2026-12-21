@@ -60,16 +60,13 @@ A session can ask itself something by posting in its own channel, which starts a
 later by posting there with `hold_until`. The desk keeps the message until then, so it
 comes even if everything on the machine was restarted in between. If the session is closed at the time, it is shown when the session is back.
 
-A message that is for no session in particular, or for one that has been closed for a few minutes, goes to the agent's
-main conversation. Whatever keeps an agent running says which session that is by setting `AGENT_MAIN_SESSION` to that
-session's id in its environment, such as under `env` in the file it passes to `--settings`. Sessions started from that one
-inherit the variable, and aren't the main one because their ids differ. The named session stays the main one while it is
-down, for up to an hour. After that, or when none has been named, it is the session that has been open
-longest.
+A message in a session's own channel waits for that session, however long it is closed, and no other session is given it. If
+it is never resumed, the message may never be read. Any other channel is the agent's: a message there goes to the session that
+last used it or, when there is none or it has been closed for a few minutes, to the session that has been open longest.
 
 Messages wake a session in a terminal from its start, and one in an app that runs Claude Code, such as Orca, from its
 first turn. A session started with `claude -p` has the tools and is shown what is waiting for it, but nothing wakes it.
-Messages for it wait for it until a few minutes after its turn has finished.
+Messages in channels it follows wait for it until a few minutes after its turn has finished.
 
 ### As a Hermes plugin
 
